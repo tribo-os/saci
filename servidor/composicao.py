@@ -33,6 +33,12 @@ class Composition(BaseModel):
     capa: str = Field(default='', max_length=620000)
     referencia: str = Field(default="",max_length=400)
     ganho: int = Field(default=100,ge=10,le=150)
+    idioma: str = Field(default='',pattern='^(|pt|en|es)$')
+    instrumental: bool = False
+    temperatura: float = Field(default=1.25,ge=0.01,le=5)
+    top_p: float = Field(default=.95,ge=.01,le=1)
+    top_k: int = Field(default=100,ge=1,le=1024)
+    etapas: int = Field(default=32,ge=1,le=64)
     rascunho: bool = False
     estilo: str = Field(min_length=1, max_length=1600)
     letra: str = Field(default='', max_length=6000)
@@ -120,8 +126,12 @@ def creation_router(music):
         recipe.pop('rascunho',None)
         recipe['seed']=value.seed if value.seed is not None else secrets.randbelow(2147483648)
         graph['53']['inputs']['seed']=recipe['seed']
-        graph['54']['inputs']['value']=('Instrumental accompaniment, no vocals. ' if value.referencia else '')+value.estilo
-        graph['55']['inputs']['value']='' if value.referencia else value.letra
+        graph['54']['inputs']['value']=('Instrumental accompaniment, no vocals. ' if value.referencia or value.instrumental else '')+value.estilo
+        if value.idioma and not (value.instrumental or value.referencia):
+            graph['54']['inputs']['value']+=', vocals in '+{'pt':'Brazilian Portuguese','en':'English','es':'Spanish'}[value.idioma]
+        graph['55']['inputs']['value']='' if value.referencia or value.instrumental else value.letra
+        graph['46']['inputs'].update(temperature=value.temperatura,top_p=value.top_p,top_k=value.top_k)
+        graph['50']['inputs']['steps']=value.etapas
         graph['46']['inputs']['max_duration']=value.segundos
         graph['42']['inputs']['max_abc_tokens']=min(8192,max(128,value.segundos*12))
         graph['10']['inputs']['filename_prefix']='audio/Beethoven/'+str(job)
