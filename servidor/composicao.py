@@ -32,6 +32,7 @@ class Composition(BaseModel):
     artista: str = Field(default='Beethoven', min_length=1, max_length=100)
     capa: str = Field(default='', max_length=620000)
     referencia: str = Field(default="",max_length=400)
+    entrada: float = Field(default=0,ge=0,le=899)
     ganho: int = Field(default=100,ge=10,le=150)
     idioma: str = Field(default='',pattern='^(|pt|en|es)$')
     instrumental: bool = False
@@ -103,6 +104,8 @@ def creation_router(music):
 
     @routes.post('/criacoes')
     def create(value: Composition):
+        if value.referencia and value.entrada>=value.segundos:
+            raise HTTPException(422,"A entrada da voz deve ficar dentro da duração da música")
         if value.referencia:
             parts=Path(value.referencia).parts
             if len(parts)!=3 or parts[0]!='Importadas' or not checked(music/value.referencia).is_file():
@@ -211,7 +214,7 @@ def creation_router(music):
                                 voice=checked(music/recipe['referencia'])
                                 subprocess.run([shutil.which('ffmpeg',path='/usr/local/bin:/usr/bin:/bin') or 'ffmpeg','-nostdin','-v','error','-y','-protocol_whitelist','file,pipe','-i',temp.name,
                                     '-protocol_whitelist','file,pipe','-i',str(voice),'-filter_complex',
-                                    f"[1:a]volume={recipe['ganho']/100}[voz];[0:a][voz]amix=inputs=2:duration=first:weights=0.7 1[mix]",
+                                    f"[1:a]volume={recipe['ganho']/100},adelay={round(recipe.get('entrada',0)*1000)}:all=1[voz];[0:a][voz]amix=inputs=2:duration=first:weights=0.7 1[mix]",
                                     '-map','[mix]','-c:a','libmp3lame','-q:a','2',str(mixed)],check=True,timeout=120)
                                 os.replace(mixed,dst/'faixa.mp3')
                             except (OSError,subprocess.SubprocessError):
