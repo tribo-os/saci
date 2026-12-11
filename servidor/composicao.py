@@ -42,7 +42,7 @@ class Composition(BaseModel):
     rascunho: bool = False
     estilo: str = Field(min_length=1, max_length=1600)
     letra: str = Field(default='', max_length=6000)
-    segundos: int = Field(default=30, ge=5, le=180)
+    segundos: int = Field(default=180, ge=5, le=900)
     seed: int | None = Field(default=None, ge=0, le=2147483647)
 
 def endpoint():
