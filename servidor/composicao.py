@@ -5,6 +5,7 @@ import re
 import json
 import os
 import secrets
+import subprocess
 import tempfile
 import threading
 import time
@@ -29,6 +30,8 @@ class Composition(BaseModel):
     album: str = Field(default='Criações', min_length=1, max_length=100)
     artista: str = Field(default='Beethoven', min_length=1, max_length=100)
     capa: str = Field(default='', max_length=620000)
+    referencia: str = Field(default="",max_length=400)
+    ganho: int = Field(default=100,ge=10,le=150)
     rascunho: bool = False
     estilo: str = Field(min_length=1, max_length=1600)
     letra: str = Field(default='', max_length=6000)
@@ -93,6 +96,13 @@ def creation_router(music):
 
     @routes.post('/criacoes')
     def create(value: Composition):
+        if value.referencia:
+            parts=Path(value.referencia).parts
+            if len(parts)!=3 or parts[0]!='Importadas' or not checked(music/value.referencia).is_file():
+                raise HTTPException(422,'Gravação vocal indisponível')
+            from .biblioteca import EXTENSIONS
+            if Path(parts[2]).suffix.lower()[1:] not in EXTENSIONS:
+                raise HTTPException(422,'Formato de áudio inválido')
         job=uuid4()
         album_key=hashlib.sha256((value.artista.casefold()+'\0'+value.album.casefold()).encode()).hexdigest()[:8]
         album_dir=checked(music/'Beethoven'/(label(value.artista)+' - '+label(value.album)+' '+album_key))
@@ -109,8 +119,8 @@ def creation_router(music):
         recipe.pop('rascunho',None)
         recipe['seed']=value.seed if value.seed is not None else secrets.randbelow(2147483648)
         graph['53']['inputs']['seed']=recipe['seed']
-        graph['54']['inputs']['value']=value.estilo
-        graph['55']['inputs']['value']=value.letra
+        graph['54']['inputs']['value']=('Instrumental accompaniment, no vocals. ' if value.referencia else '')+value.estilo
+        graph['55']['inputs']['value']='' if value.referencia else value.letra
         graph['46']['inputs']['max_duration']=value.segundos
         graph['42']['inputs']['max_abc_tokens']=min(8192,max(128,value.segundos*12))
         graph['10']['inputs']['filename_prefix']='audio/Beethoven/'+str(job)
@@ -186,7 +196,24 @@ def creation_router(music):
                                 except BaseException:
                                     Path(temp.name).unlink(missing_ok=True)
                                     raise
-                        os.replace(temp.name,dst/'faixa.mp3')
+                        if recipe.get('referencia'):
+                            mixed=dst/'.mix.mp3'
+                            try:
+                                voice=checked(music/recipe['referencia'])
+                                subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-protocol_whitelist','file,pipe','-i',temp.name,
+                                    '-protocol_whitelist','file,pipe','-i',str(voice),'-filter_complex',
+                                    f"[1:a]volume={recipe['ganho']/100}[voz];[0:a][voz]amix=inputs=2:duration=first:weights=0.7 1[mix]",
+                                    '-map','[mix]','-c:a','libmp3lame','-q:a','2',str(mixed)],check=True,timeout=120)
+                                os.replace(mixed,dst/'faixa.mp3')
+                            except (OSError,subprocess.SubprocessError):
+                                recipe['status']='falhou'
+                                save(file,recipe)
+                                raise HTTPException(422,'Não foi possível mixar a gravação')
+                            finally:
+                                Path(temp.name).unlink(missing_ok=True)
+                                mixed.unlink(missing_ok=True)
+                        else:
+                            os.replace(temp.name,dst/'faixa.mp3')
                         recipe['status']='concluída'
                         recipe['path']=(dst/'faixa.mp3').relative_to(music).as_posix()
                     if recipe['status']!='na fila':save(file,recipe)
