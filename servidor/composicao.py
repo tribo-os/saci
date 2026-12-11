@@ -1,4 +1,5 @@
 """ComfyUI jobs and the recording's original settings, stored in the user's Music folder."""
+import shutil
 import base64
 import hashlib
 import re
@@ -131,7 +132,6 @@ def creation_router(music):
                 with album_cover.open('xb') as out:out.write(cover)
             except FileExistsError:pass
         if album_cover.exists():
-            import shutil
             shutil.copyfile(album_cover,checked(dst/'cover.jpg'))
         index=checked(music/'Beethoven'/'.indice'/str(job))
         index.parent.mkdir(exist_ok=True)
@@ -191,7 +191,6 @@ def creation_router(music):
                         with call('/view?'+urllib.parse.urlencode(params)) as stream:
                             with tempfile.NamedTemporaryFile(dir=dst,delete=False) as temp:
                                 try:
-                                    import shutil
                                     shutil.copyfileobj(stream,temp)
                                 except BaseException:
                                     Path(temp.name).unlink(missing_ok=True)
@@ -200,7 +199,7 @@ def creation_router(music):
                             mixed=dst/'.mix.mp3'
                             try:
                                 voice=checked(music/recipe['referencia'])
-                                subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-protocol_whitelist','file,pipe','-i',temp.name,
+                                subprocess.run([shutil.which('ffmpeg',path='/usr/local/bin:/usr/bin:/bin') or 'ffmpeg','-nostdin','-v','error','-y','-protocol_whitelist','file,pipe','-i',temp.name,
                                     '-protocol_whitelist','file,pipe','-i',str(voice),'-filter_complex',
                                     f"[1:a]volume={recipe['ganho']/100}[voz];[0:a][voz]amix=inputs=2:duration=first:weights=0.7 1[mix]",
                                     '-map','[mix]','-c:a','libmp3lame','-q:a','2',str(mixed)],check=True,timeout=120)
