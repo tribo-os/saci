@@ -86,6 +86,20 @@ def creation_router(music):
     def current_server():
         return server_url(json.loads(config.read_text())['url']) if config.is_file() else endpoint()
 
+    @routes.get('/perfil')
+    def music_profile():
+        account=pwd.getpwuid(os.getuid())
+        photo=None
+        for path in (Path(account.pw_dir)/'.face',Path('/var/lib/AccountsService/icons')/account.pw_name):
+            if path.is_symlink() or not path.is_file():continue
+            with path.open('rb') as stream:raw=stream.read(2_000_001)
+            if len(raw)>2_000_000:continue
+            mime='image/png' if raw.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg' if raw.startswith(b'\xff\xd8\xff') else None
+            if mime:
+                photo='data:'+mime+';base64,'+base64.b64encode(raw).decode()
+                break
+        return {'nome':account.pw_gecos.split(',')[0] or account.pw_name,'usuario':account.pw_name,'foto':photo}
+
     @routes.get('/servidor')
     def get_server():
         return {'url':current_server()}
