@@ -35,6 +35,7 @@ class Composition(BaseModel):
     entrada: float = Field(default=0,ge=0,le=899)
     ganho: int = Field(default=100,ge=10,le=150)
     idioma: str = Field(default='',pattern='^(|pt|en|es)$')
+    vocal: str = Field(default="auto",pattern="^(auto|masculina|feminina)$")
     instrumental: bool = False
     temperatura: float = Field(default=1.25,ge=0.01,le=5)
     top_p: float = Field(default=.95,ge=.01,le=1)
@@ -131,6 +132,8 @@ def creation_router(music):
         graph['53']['inputs']['seed']=recipe['seed']
         graph['54']['inputs']['value']=('Instrumental accompaniment, no vocals. ' if value.referencia or value.instrumental else '')+value.estilo
         if value.idioma and not (value.instrumental or value.referencia):
+            if value.vocal != 'auto':
+                graph['54']['inputs']['value'] += ', '+{'masculina':'male solo singing voice','feminina':'female solo singing voice'}[value.vocal]
             graph['54']['inputs']['value']+=', vocals in '+{'pt':'Brazilian Portuguese','en':'English','es':'Spanish'}[value.idioma]
         graph['55']['inputs']['value']='' if value.referencia or value.instrumental else value.letra
         graph['46']['inputs'].update(temperature=value.temperatura,top_p=value.top_p,top_k=value.top_k)
@@ -231,7 +234,21 @@ def creation_router(music):
                     if recipe['status']!='na fila':save(file,recipe)
                 except (OSError,KeyError,ValueError,IndexError) as exc:
                     raise HTTPException(502,'Não foi possível obter o resultado do ComfyUI') from exc
-        return {k:v for k,v in recipe.items() if k!='workflow'}
+        response={k:v for k,v in recipe.items() if k!='workflow'}
+        if recipe['status']=='na fila':
+            response['fase']='Aguardando o YuE2'
+            try:
+                with call('/queue') as stream: queue=json.load(stream)
+                if any(row[1]==ident for row in queue.get('queue_running',[])):
+                    response['fase']='Gerando áudio no YuE2'
+                else:
+                    for position,row in enumerate(queue.get('queue_pending',[]),1):
+                        if row[1]==ident:
+                            response['fase']=f'Na fila · posição {position}'
+                            break
+            except (OSError,ValueError,IndexError):
+                response['fase']='Consultando o estado do YuE2'
+        return response
 
     @routes.get('/criacoes')
     def list_jobs():
