@@ -2,6 +2,31 @@
 const desktop='http://127.0.0.1:8000';
 window.addEventListener('message',async event=>{
   if(event.source!==parent||event.origin!==desktop)return;
+  if(event.data?.type==='studio:documento' && event.ports.length===1){
+    const port=event.ports[0];
+    try{
+      const {route,path,body}=event.data;
+      const isText=name=>typeof name==='string' && !name.startsWith('.') &&
+        !/[\\/\x00-\x1f]/.test(name) && /\.txt$/i.test(name);
+      const isDocument=value=>typeof value==='string' && value.startsWith('Documents/') && isText(value.slice(10));
+      const url=new URL('/api/apps/service-workspace.files/'+encodeURIComponent(route),desktop);
+      const options={credentials:'include',cache:'no-store'};
+      if(route==='pastas' && path==='Documents' && !body || ['item','conteudo'].includes(route) && isDocument(path) && !body){
+        url.searchParams.set('path',path);
+      }else{
+        const create=route==='operacoes' && body?.action==='create' && body.path==='Documents' && isText(body.name);
+        const edit=route==='edit' && isDocument(body?.path);
+        if(!(create||edit) || typeof body.content!=='string' || new TextEncoder().encode(body.content).length>3145728)
+          throw Error('Operação fora de Documentos.');
+        Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      }
+      const response=await fetch(url,options);
+      if(!response.ok)throw Error('Documentos · HTTP '+response.status);
+      const value=await response.json();
+      port.postMessage({value:route==='pastas'?value.filter(entry=>entry.type==='file' && isText(entry.name)):value});
+    }catch(error){port.postMessage({error:error.message});}finally{port.close();}
+    return;
+  }
   if(event.data?.type==='studio:playlist'&&event.ports[0]){
     const {route,method,body}=event.data,port=event.ports[0];
     try{
