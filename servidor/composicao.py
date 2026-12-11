@@ -1,4 +1,7 @@
 """ComfyUI jobs and the recording's original settings, stored in the user's Music folder."""
+import base64
+import hashlib
+import re
 import json
 import os
 import secrets
@@ -23,6 +26,10 @@ class Upload(BaseModel):
 
 class Composition(BaseModel):
     titulo: str = Field(min_length=1, max_length=100)
+    album: str = Field(default='Criações', min_length=1, max_length=100)
+    artista: str = Field(default='Beethoven', min_length=1, max_length=100)
+    capa: str = Field(default='', max_length=620000)
+    rascunho: bool = False
     estilo: str = Field(min_length=1, max_length=1600)
     letra: str = Field(default='', max_length=6000)
     segundos: int = Field(default=30, ge=5, le=180)
@@ -45,11 +52,19 @@ def save(path, data):
 def creation_router(music):
     routes=APIRouter()
     mutex=threading.Lock()
-    def folder(job):
-        path=music/'Beethoven'/str(job)
+    def checked(path):
         if path.resolve()!=path or not path.is_relative_to(music):
             raise HTTPException(409,'Pasta de criação indisponível')
         return path
+
+    def label(text):
+        return re.sub(r'[^\w -]+',' ',text).strip()[:65] or 'Sem título'
+
+    def folder(job):
+        index=checked(music/'Beethoven'/'.indice'/str(job))
+        if index.is_file():
+            return checked(music/index.read_text())
+        return checked(music/'Beethoven'/str(job))
 
     @routes.post('/importar')
     def upload(value: Upload):
@@ -79,9 +94,19 @@ def creation_router(music):
     @routes.post('/criacoes')
     def create(value: Composition):
         job=uuid4()
-        dst=folder(job)
+        album_key=hashlib.sha256((value.artista.casefold()+'\0'+value.album.casefold()).encode()).hexdigest()[:8]
+        album_dir=checked(music/'Beethoven'/(label(value.artista)+' - '+label(value.album)+' '+album_key))
+        dst=checked(album_dir/(label(value.titulo)+' '+str(job)[:8]))
+        cover=None
+        if value.capa:
+            try:
+                cover=base64.b64decode(value.capa,validate=True)
+                if not cover.startswith(bytes.fromhex('ffd8ff')) or not cover.endswith(bytes.fromhex('ffd9')):raise ValueError()
+            except ValueError as exc:raise HTTPException(422,'Capa JPEG inválida') from exc
         graph=json.loads(Path(__file__).with_name('yue2.json').read_text())
         recipe=value.model_dump()
+        recipe.pop('capa',None)
+        recipe.pop('rascunho',None)
         recipe['seed']=value.seed if value.seed is not None else secrets.randbelow(2147483648)
         graph['53']['inputs']['seed']=recipe['seed']
         graph['54']['inputs']['value']=value.estilo
@@ -90,8 +115,33 @@ def creation_router(music):
         graph['42']['inputs']['max_abc_tokens']=min(8192,max(128,value.segundos*12))
         graph['10']['inputs']['filename_prefix']='audio/Beethoven/'+str(job)
         dst.mkdir(parents=True)
-        recipe.update(id=str(job),modelo=graph['41']['inputs']['ckpt_name'],workflow=graph,status='enviando')
+        album_cover=checked(album_dir/'cover.jpg')
+        if cover:
+            try:
+                with album_cover.open('xb') as out:out.write(cover)
+            except FileExistsError:pass
+        if album_cover.exists():
+            import shutil
+            shutil.copyfile(album_cover,checked(dst/'cover.jpg'))
+        index=checked(music/'Beethoven'/'.indice'/str(job))
+        index.parent.mkdir(exist_ok=True)
+        index.write_text(str(dst.relative_to(music)))
+        recipe.update(id=str(job),modelo=graph['41']['inputs']['ckpt_name'],workflow=graph,status='rascunho')
         save(dst/'criacao.json',recipe)
+        if value.rascunho:return {'id':str(job)}
+        return process(job)
+
+    @routes.post('/criacoes/{job}/processar')
+    def process(job: UUID):
+        dst=folder(job)
+        file=checked(dst/'criacao.json')
+        if not file.is_file():raise HTTPException(404,'Criação não encontrada')
+        with mutex:
+            recipe=json.loads(file.read_text())
+            if recipe['status'] not in ('rascunho','falhou'):return {'id':str(job)}
+            recipe['status']='enviando'
+            save(file,recipe)
+        graph=recipe['workflow']
         try:
             with call('/prompt',{'prompt':graph}) as response:
                 recipe['prompt_id']=json.load(response)['prompt_id']
@@ -149,7 +199,7 @@ def creation_router(music):
         base=music/'Beethoven'
         if base.resolve()!=base or not base.is_dir():return []
         rows=[]
-        for file in base.glob('*/criacao.json'):
+        for file in (*base.glob('*/criacao.json'),*base.glob('*/*/criacao.json')):
             if file.resolve()!=file:continue
             try:
                 data=json.loads(file.read_text())

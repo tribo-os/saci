@@ -95,7 +95,7 @@ def music_router(workspace, cache):
         if file.name=='faixa.mp3' and recipe.is_file() and not recipe.is_symlink():
             try:
                 creation=json.loads(recipe.read_text())
-                meta.update(title=creation['titulo'],album='Criações',artist='Beethoven',creation=creation['id'])
+                meta.update(title=creation['titulo'],album=creation.get('album','Criações'),artist=creation.get('artista','Beethoven'),creation=creation['id'])
             except (KeyError,ValueError,OSError):
                 pass
         with tempfile.NamedTemporaryFile(dir=directory, mode='w', delete=False) as tmp:
