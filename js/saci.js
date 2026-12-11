@@ -746,7 +746,18 @@ export class SaciApp {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  window.saciApp = new SaciApp();
+  const app=window.saciApp = new SaciApp();
+  const validPath=path=>typeof path==='string' && path.length<=2048 &&
+    !path.startsWith('/') && !path.startsWith('@') && !path.includes('\\') &&
+    !path.split('/').some(part=>part.startsWith('.') && part!=='.Trash') &&
+    !/[\x00-\x1f]/.test(path) && (!path.includes(':')||/^saci:(recent|starred)$/.test(path));
+  globalEventBus.shareView?.({
+    changed:'saci:location-changed',
+    read:()=>validPath(app.currentPath)?{path:app.currentPath}:null,
+    apply:async ({path})=>{
+      if(validPath(path)&&path!==app.currentPath)await app.navigate(path);
+    }
+  });
 });
 
 // Menus published by the desktop; accept only the parent shell and known actions.

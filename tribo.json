@@ -3,7 +3,7 @@
   "uuid": "8eba6dd7-f1bd-4881-8b8f-dc5072cee5aa",
   "id": "tribo-os--8eba6dd7f1bd48818b8fdc5072cee5aa",
   "nome": "Saci",
-  "versao": "0.1.0",
+  "versao": "0.1.1",
   "categoria": "Sistema",
   "descricao": "gerenciador de arquivos do Tribo OS.",
   "licenca": "BSD-2-Clause",
