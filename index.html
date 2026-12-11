@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Saci — Gerenciador de Arquivos do Tribo OS</title>
+  <meta name="description" content="Gerenciador de arquivos do Tribo OS: abas, tela dividida, terminal integrado e painel de detalhes.">
+  <link rel="icon" href="./image/logo/logo.png" type="image/png">
+
+  <!-- Design system do Pajé -->
+  <link rel="stylesheet" href="/paje-ui/css/paje.css"><link rel="stylesheet" href="/paje-ui/css/tokens.css?v=storage-2">
+
+  <!-- Camada visual do Saci -->
+  <link rel="stylesheet" href="./css/saci.css">
+</head>
+
+<body>
+
+  <div class="saci-app-window">
+    <!-- Barra de janela: identidade, abas e controles -->
+    <saci-titlebar></saci-titlebar>
+
+    <!-- Navegação, caminho, busca e modos de exibição -->
+    <saci-toolbar></saci-toolbar>
+
+    <div class="saci-main-body">
+      <!-- Locais, árvore de pastas e armazenamento -->
+      <saci-sidebar></saci-sidebar>
+
+      <div class="saci-panes-wrapper">
+        <div class="saci-panes-container">
+          <saci-file-pane id="pane-primary" class="is-active"></saci-file-pane>
+          <saci-file-pane id="pane-secondary"></saci-file-pane>
+        </div>
+
+        <!-- Terminal integrado (F4) -->
+        <saci-terminal></saci-terminal>
+      </div>
+
+      <!-- Detalhes do item selecionado (F7) -->
+      <saci-preview-panel></saci-preview-panel>
+    </div>
+
+    <!-- Contagens, área de transferência e zoom -->
+    <saci-status-bar></saci-status-bar>
+  </div>
+
+  <script type="module" src="./js/saci.js"></script>
+</body>
+
+</html>

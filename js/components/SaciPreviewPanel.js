@@ -1,0 +1,393 @@
+/**
+ * Saci File Manager — <saci-preview-panel>
+ * Painel de detalhes: capa, metadados e ações do item selecionado.
+ *
+ * Para imagens, a capa vira um carrossel (<saci-cover-flow>) com todas as
+ * imagens visíveis no painel de arquivos. O cabeçalho é redesenhado em separado
+ * do corpo para que a troca de capa anime em vez de piscar.
+ */
+
+import { PajeElement } from '../../../../paje-ui/js/core/PajeElement.js';
+import { globalEventBus } from '../../../../paje-ui/js/core/EventBus.js';
+import './SaciCoverFlow.js';
+import { workspaceFS } from '../services/WorkspaceFS.js';
+import { fileIconMarkup, iconForEntry, kindOf, accentOf, familyOf, isTextLike, isImageLike } from '../services/FileIcons.js';
+import { formatBytes, formatDateFull, pluralize, escapeHtml } from '../services/Formatters.js';
+import { detectProject } from '../services/ProjectTypes.js';
+
+export class SaciPreviewPanel extends PajeElement {
+  constructor() {
+    super();
+    /** @type {Array<object>} Itens selecionados. */
+    this.entries = [];
+    /** @type {Array<object>} Imagens disponíveis no painel, para o carrossel. */
+    this.gallery = [];
+    this.paneId = 'primary';
+    /** @type {import('./SaciCoverFlow.js').SaciCoverFlow|null} */
+    this.cover = null;
+  }
+
+  render() {
+    this.innerHTML = '<div class="saci-preview" id="saci-preview"></div>';
+    this.renderContent();
+  }
+
+  /* ----------------------------- composição ----------------------------- */
+
+  renderContent() {
+    const host = this.querySelector('#saci-preview');
+    if (!host) return;
+    host.querySelector('audio, video')?.pause();
+
+    if (!this.entries.length) {
+      this.cover = null;
+      host.innerHTML = this.emptyMarkup();
+      return;
+    }
+
+    if (this.entries.length > 1) {
+      this.cover = null;
+      host.innerHTML = this.multiMarkup();
+      return;
+    }
+
+    const entry = this.entries[0];
+    const slides = this.slidesFor(entry);
+
+    // Mesmo conjunto de capas: só desliza para a nova e atualiza os textos.
+    if (slides.length && this.cover?.isConnected && this.sameSlides(slides)) {
+      this.cover.setData(slides, entry.path, this.paneId);
+      this.querySelector('#saci-preview-caption').innerHTML = this.captionMarkup(entry);
+      this.querySelector('#saci-preview-body').innerHTML = this.bodyMarkup(entry);
+      return;
+    }
+
+    host.innerHTML = `
+      <div class="saci-preview-hero saci-family-${familyOf(entry)}" id="saci-preview-hero" style="--accent: ${accentOf(entry)}"></div>
+      <div class="saci-preview-body" id="saci-preview-body"></div>
+    `;
+
+    const hero = this.querySelector('#saci-preview-hero');
+
+    const icon = iconForEntry(entry);
+    if (!entry.path.startsWith('.Trash/') && (icon === 'mime-audio' || icon === 'mime-video')) {
+      this.cover = null;
+      this.renderPlayer(hero, entry, icon === 'mime-video' ? 'video' : 'audio');
+    } else if (slides.length) {
+      const cover = document.createElement('saci-cover-flow');
+      hero.appendChild(cover);
+      cover.setData(slides, entry.path, this.paneId);
+      this.cover = cover;
+    } else {
+      this.cover = null;
+      hero.insertAdjacentHTML('beforeend', this.staticHeroMarkup(entry));
+    }
+
+    hero.insertAdjacentHTML('beforeend', `<div class="saci-preview-caption" id="saci-preview-caption">${this.captionMarkup(entry)}</div>`);
+    this.querySelector('#saci-preview-body').innerHTML = this.bodyMarkup(entry);
+  }
+
+  async renderPlayer(hero, entry, kind) {
+    const controls = document.createElement('section');
+    controls.className = 'saci-media-preview';
+    const media = document.createElement(kind);
+    media.controls = true;
+    media.preload = 'metadata';
+    media.setAttribute('aria-label', entry.name);
+    if (kind === 'video' && entry.src) media.poster = entry.src;
+    if (kind === 'audio' && entry.src) {
+      const waveform = document.createElement('div');
+      waveform.className = 'saci-waveform';
+      const art = document.createElement('img');
+      art.src = entry.src;
+      art.alt = '';
+      const seek = document.createElement('input');
+      seek.type = 'range';
+      seek.min = '0';
+      seek.max = '1000';
+      seek.value = '0';
+      seek.disabled = true;
+      seek.setAttribute('aria-label', 'Posição na forma de onda');
+      media.addEventListener('durationchange', () => {
+        seek.disabled = !(Number.isFinite(media.duration) && media.duration > 0);
+      });
+      media.addEventListener('timeupdate', () => {
+        if (!seek.disabled) {
+          seek.value = String(Math.round(1000 * media.currentTime / media.duration));
+          waveform.style.setProperty('--position', (Number(seek.value) / 10) + '%');
+          seek.setAttribute('aria-valuetext', Math.floor(media.currentTime) + ' segundos');
+        }
+      });
+      seek.addEventListener('input', () => {
+        if (!seek.disabled) media.currentTime = Number(seek.value) * media.duration / 1000;
+      });
+      waveform.append(art, seek);
+      controls.append(waveform);
+    }
+    const stop = document.createElement('button');
+    stop.type = 'button';
+    stop.className = 'saci-action';
+    stop.textContent = 'Parar';
+    stop.disabled = true;
+    media.addEventListener('loadedmetadata', () => { stop.disabled = false; });
+    stop.addEventListener('click', () => {
+      media.pause();
+      media.currentTime = 0;
+    });
+    const status = document.createElement('small');
+    status.setAttribute('role', 'status');
+    media.addEventListener('error', () => { status.textContent = 'O navegador não conseguiu reproduzir esta prévia.'; });
+    controls.append(media, stop, status);
+    hero.append(controls);
+    try {
+      const preview = await workspaceFS.preview(entry.path);
+      if (!controls.isConnected) return;
+      if (!preview.src || preview.mediaType !== kind) throw Error('Prévia indisponível para este formato.');
+      media.src = preview.src;
+    } catch (error) {
+      if (controls.isConnected) status.textContent = error.message;
+    }
+  }
+
+  /** Imagens que compõem o carrossel quando o item selecionado é uma delas. */
+  slidesFor(entry) {
+    if (!entry || entry.type !== 'file' || (!isImageLike(entry) && !this.gallery.some(item => item.path === entry.path))) return [];
+
+    const gallery = this.gallery.filter(item => item.src || (item.content || '').trim().startsWith('<svg'));
+    if (!gallery.some(item => item.path === entry.path)) {
+      return entry.src || (entry.content || '').trim().startsWith('<svg') ? [entry] : [];
+    }
+    return gallery;
+  }
+
+  sameSlides(slides) {
+    const current = this.cover.paths;
+    return current.length === slides.length && slides.every((slide, i) => slide.path === current[i]);
+  }
+
+  /* ------------------------------- blocos ------------------------------- */
+
+  emptyMarkup() {
+    return `
+      <div class="saci-preview-empty">
+        <paje-symbol name="info" size="40"></paje-symbol>
+        <p>Selecione um item para ver os detalhes.</p>
+        <span>Use <kbd>Ctrl</kbd> ou <kbd>Shift</kbd> para selecionar vários.</span>
+      </div>
+    `;
+  }
+
+  /**
+   * Capa gerada para o que não é imagem: o mesmo quadro do carrossel, tingido
+   * pela família do arquivo, com o ícone ilustrado do Pajé como arte.
+   */
+  staticHeroMarkup(entry) {
+    if (entry.src) return `<img style="width:100%;max-height:220px;object-fit:contain" src="${escapeHtml(entry.src)}" alt="${escapeHtml(entry.name)}">`;
+    return `
+      <div class="saci-cover is-generated">
+        <span class="saci-cover-backdrop is-flat"></span>
+        <figure class="saci-cover-slide is-active is-art">
+          ${fileIconMarkup(entry, 86)}
+          <figcaption class="saci-cover-sheen"></figcaption>
+        </figure>
+      </div>
+    `;
+  }
+
+  captionMarkup(entry) {
+    return `
+      <h4 class="saci-preview-name">${escapeHtml(entry.name)}</h4>
+      <span class="saci-preview-kind">${escapeHtml(kindOf(entry))}</span>
+      ${entry.starred ? '<span class="saci-preview-star">★ Favorito</span>' : ''}
+    `;
+  }
+
+  bodyMarkup(entry) {
+    return `
+      ${this.projectMarkup(entry)}
+
+      <dl class="saci-meta">
+        ${entry.type === 'dir' && entry.childCount != null ? this.metaRow('Conteúdo', pluralize(entry.childCount, 'item', 'itens')) : ''}
+        ${this.metaRow('Tamanho', formatBytes(entry.size))}
+        ${entry.dimensions ? this.metaRow('Dimensões', entry.dimensions) : ''}
+        ${entry.duration ? this.metaRow('Duração', entry.duration) : ''}
+        ${this.metaRow('Modificado', formatDateFull(entry.mtime))}
+        ${this.metaRow('Proprietário', entry.owner)}
+        ${this.metaRow('Permissões', `<code>${escapeHtml(entry.permissions)}</code>`)}
+      </dl>
+
+      <div class="saci-meta-path">
+        <span class="paje-text-muted">Caminho</span>
+        <code>${escapeHtml(entry.path ? `~/${entry.path}` : '~')}</code>
+      </div>
+
+      ${entry.type==='file'?'<section class="saci-tag-section"><header><strong>Tags</strong><button type="button" class="saci-icon-btn" data-action="tags" title="Editar tags"><paje-symbol name="edit" size="15"></paje-symbol></button></header><div class="saci-tag-chips">'+(entry.tags||[]).map(tag=>'<span>'+escapeHtml(tag)+'</span>').join('')+'</div></section>':''}
+      ${this.contentMarkup(entry)}
+      ${this.actionsMarkup(false, entry)}
+    `;
+  }
+
+  /**
+   * Cartão do projeto reconhecido na pasta: tipo, marcos encontrados e o
+   * comando que o backend executará (saci.md).
+   */
+  projectMarkup(entry) {
+    const project = detectProject(entry);
+    if (!project) return '';
+
+    return `
+      <section class="saci-project-card" style="--accent: ${project.accent}">
+        <header class="saci-project-head">
+          <paje-icon name="${project.icon}" size="30"></paje-icon>
+          <div class="saci-project-title">
+            <strong>${escapeHtml(project.label)}</strong>
+            <span>${escapeHtml(project.hints.slice(0, 3).join(' · ')) || 'projeto detectado'}</span>
+          </div>
+          ${project.git ? '<span class="saci-project-git">git</span>' : ''}
+        </header>
+
+        ${project.run ? `
+          <div class="saci-project-run">
+            <button type="button" class="saci-project-play" data-action="run" data-command="${escapeHtml(project.run.command)}">
+              <paje-symbol name="play" size="14"></paje-symbol>
+              <span>${escapeHtml(project.run.label)}</span>
+            </button>
+            <button type="button" class="saci-project-stop" data-action="stop" title="Parar" disabled>
+              <paje-symbol name="stop" size="13"></paje-symbol>
+            </button>
+          </div>
+        ` : ''}
+      </section>
+    `;
+  }
+
+  multiMarkup() {
+    const folders = this.entries.filter(entry => entry.type === 'dir').length;
+    const files = this.entries.length - folders;
+    const total = this.entries.reduce((sum, entry) => sum + (entry.size || 0), 0);
+
+    return `
+      <div class="saci-preview-hero is-multi">
+        <div class="saci-multi-stack">
+          ${this.entries.slice(0, 3).map((entry, index) => `
+            <span class="saci-multi-card" style="--index: ${index}; --accent: ${accentOf(entry)}">
+              ${fileIconMarkup(entry, 34)}
+            </span>
+          `).join('')}
+        </div>
+        <div class="saci-preview-caption">
+          <h4>${pluralize(this.entries.length, 'item selecionado', 'itens selecionados')}</h4>
+          <span class="saci-preview-kind">${formatBytes(total)} no total</span>
+        </div>
+      </div>
+
+      <div class="saci-preview-body">
+        <dl class="saci-meta">
+          ${this.metaRow('Pastas', String(folders))}
+          ${this.metaRow('Arquivos', String(files))}
+          ${this.metaRow('Tamanho somado', formatBytes(total))}
+        </dl>
+
+        <div class="saci-preview-list">
+          ${this.entries.slice(0, 12).map(entry => `
+            <div class="saci-preview-list-item">
+              ${fileIconMarkup(entry, 18)}
+              <span>${escapeHtml(entry.name)}</span>
+            </div>
+          `).join('')}
+          ${this.entries.length > 12 ? `<div class="saci-preview-list-more">+ ${this.entries.length - 12} outros</div>` : ''}
+        </div>
+
+        ${this.actionsMarkup(true)}
+      </div>
+    `;
+  }
+
+  contentMarkup(entry) {
+    if (entry.type === 'dir' || !entry.content || !isTextLike(entry)) return '';
+    const snippet = entry.content.length > 1200 ? `${entry.content.slice(0, 1200)}\n…` : entry.content;
+
+    return `
+      <section class="saci-preview-section">
+        <h5>Conteúdo</h5>
+        <pre class="saci-preview-code">${escapeHtml(snippet)}</pre>
+      </section>
+    `;
+  }
+
+  metaRow(label, value) {
+    return `
+      <div class="saci-meta-row">
+        <dt>${escapeHtml(label)}</dt>
+        <dd>${value}</dd>
+      </div>
+    `;
+  }
+
+  actionsMarkup(isMulti, entry) {
+    if (this.entries.length && this.entries.every(item => item.path.startsWith('.Trash/'))) {
+      return `<div class="saci-preview-actions">
+        <button type="button" class="saci-action" data-action="restore">Restaurar</button>
+        <button type="button" class="saci-action is-danger" data-action="delete">Excluir definitivamente</button>
+      </div>`;
+    }
+    return `
+      <div class="saci-preview-actions">
+        ${isMulti ? '' : `
+          <button type="button" class="saci-action" data-action="open">
+            <paje-symbol name="chevron-right" size="16"></paje-symbol><span>Abrir</span>
+          </button>
+          <button type="button" class="saci-action" data-action="rename">
+            <paje-symbol name="edit" size="16"></paje-symbol><span>Renomear</span>
+          </button>
+          <button type="button" class="saci-action" data-action="star">
+            <paje-symbol name="star" size="16"></paje-symbol><span>${entry?.starred ? 'Desfavoritar' : 'Favoritar'}</span>
+          </button>
+          <button type="button" class="saci-action" data-action="copy-path">
+            <paje-symbol name="share" size="16"></paje-symbol><span>Copiar caminho</span>
+          </button>
+        `}
+        <button type="button" class="saci-action is-danger" data-action="trash">
+          <paje-symbol name="trash" size="16"></paje-symbol><span>Mover para a lixeira</span>
+        </button>
+      </div>
+    `;
+  }
+
+  /* ------------------------------- eventos ------------------------------- */
+
+  setupEvents() {
+    // Delegação: o conteúdo é redesenhado a cada seleção, os ouvintes não.
+    this.listen(this, 'click', (event) => {
+      const button = event.target.closest('[data-action]');
+      if (!button || !this.entries.length) return;
+
+      const paths = this.entries.map(entry => entry.path);
+      const first = this.entries[0];
+
+      switch (button.dataset.action) {
+        case 'restore': globalEventBus.emit('saci:restore-items', { paths }); break;
+        case 'delete': globalEventBus.emit('saci:delete-items', { paths }); break;
+        case 'open': globalEventBus.emit('saci:open-entry', first); break;
+        case 'tags': return globalEventBus.emit('saci:edit-tags',first);
+        case 'rename': globalEventBus.emit('saci:rename-item', { path: first.path }); break;
+        case 'star': globalEventBus.emit('saci:star-items', { paths }); break;
+        case 'copy-path': globalEventBus.emit('saci:copy-path', { path: first.path }); break;
+        case 'trash': globalEventBus.emit('saci:trash-items', { paths }); break;
+        case 'run': globalEventBus.emit('saci:run-project', { path: first.path, command: button.dataset.command }); break;
+        case 'stop': globalEventBus.emit('saci:stop-project', { path: first.path }); break;
+      }
+    });
+
+    globalEventBus.on('saci:selection-changed', ({ entries, gallery, paneId }) => {
+      this.entries = entries || [];
+      this.gallery = gallery || [];
+      this.paneId = paneId || 'primary';
+      this.renderContent();
+    });
+  }
+}
+
+if (!customElements.get('saci-preview-panel')) {
+  customElements.define('saci-preview-panel', SaciPreviewPanel);
+}

@@ -1,0 +1,879 @@
+/**
+ * Saci File Manager — <saci-file-pane>
+ *
+ * Painel de arquivos com quatro modos de exibição (ícones, lista, detalhes e
+ * colunas no estilo Finder), seleção múltipla, seleção por laço,
+ * arrastar-e-soltar e menu de contexto.
+ * Cada instância mantém o próprio caminho, o que viabiliza a tela dividida.
+ */
+
+import { PajeElement } from '../../../../paje-ui/js/core/PajeElement.js';
+import { globalEventBus } from '../../../../paje-ui/js/core/EventBus.js';
+import { SaciContextMenu } from './SaciContextMenu.js';
+import { saciState } from '../services/SaciState.js';
+import { workspaceFS, normalizePath, parentOf } from '../services/WorkspaceFS.js';
+import { fileIconMarkup, iconForEntry, symbolOf, kindOf, accentOf, isImageLike, familyOf } from '../services/FileIcons.js';
+import { detectProject } from '../services/ProjectTypes.js';
+import { formatBytes, formatDate, pluralize, escapeHtml } from '../services/Formatters.js';
+
+/** Locais virtuais que não correspondem a uma pasta real. */
+const VIRTUAL = {
+  'saci:recent': { title: 'Recentes', icon: 'recent-folder', empty: 'Nenhum arquivo modificado nas últimas 48 horas.' },
+  'saci:starred': { title: 'Favoritos', icon: 'starred-folder', empty: 'Marque itens com ★ para vê-los aqui.' },
+  '.Trash': { title: 'Lixeira', icon: 'trash', empty: 'A lixeira está vazia.' }
+};
+
+export class SaciFilePane extends PajeElement {
+  constructor() {
+    super();
+    this.paneId = 'primary';
+    this.currentPath = '';
+    this.searchQuery = '';
+    /** @type {Array<object>} Entradas atualmente exibidas, na ordem da tela. */
+    this.entries = [];
+    /** @type {Array<{path: string, entries: Array<object>}>} Colunas dos níveis acima (visão em colunas). */
+    this.ancestors = [];
+    /** @type {Set<string>} Caminhos selecionados. */
+    this.selection = new Set();
+    this.anchorIndex = -1;
+    this.marquee = null;
+    /** Caminho a selecionar assim que a próxima listagem chegar. */
+    this.pendingSelection = null;
+  }
+
+  connectedCallback() {
+    // O id do elemento é "pane-primary"; o identificador usado nos eventos é "primary".
+    this.paneId = (this.id || 'pane-primary').replace(/^pane-/, '');
+    super.connectedCallback();
+    this.setPath(this.getAttribute('path') || '');
+  }
+
+  get isVirtual() {
+    return Boolean(VIRTUAL[this.currentPath]);
+  }
+
+  get isTrash() {
+    return this.currentPath === '.Trash';
+  }
+
+  render() {
+    this.innerHTML = `
+      <div class="saci-pane">
+        <header class="saci-pane-header" id="pane-header" hidden>
+          <paje-symbol name="folder" size="14"></paje-symbol>
+          <span class="saci-pane-path" id="pane-header-path">Início</span>
+          <button type="button" class="saci-pane-close" id="pane-close" title="Fechar painel">✕</button>
+        </header>
+
+        <div class="saci-pane-banner" id="pane-banner" hidden></div>
+
+        <div class="saci-pane-body" id="pane-body" tabindex="0" role="listbox" aria-label="Conteúdo da pasta"></div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------ dados ------------------------------ */
+
+  async setPath(path) {
+    const raw = String(path ?? '');
+    this.currentPath = raw.startsWith('saci:') ? raw : normalizePath(raw);
+    this.searchQuery = '';
+    this.selection.clear();
+    this.anchorIndex = -1;
+    await this.reload();
+  }
+
+  async reload() {
+    const body = this.querySelector('#pane-body');
+    if (!body) return;
+
+    body.classList.add('is-loading');
+    try {
+      [this.entries, this.ancestors] = await Promise.all([this.fetchEntries(), this.fetchAncestors()]);
+    } catch (error) {
+      this.entries = [];
+      this.ancestors = [];
+      body.textContent = error.message;
+      body.classList.remove('is-loading');
+      return;
+    }
+    body.classList.remove('is-loading');
+
+    this.renderEntries();
+    this.renderHeader();
+
+    if (this.pendingSelection) {
+      const path = this.pendingSelection;
+      this.pendingSelection = null;
+      this.selectByPath(path);
+    }
+
+    this.emitSelection();
+  }
+
+  /**
+   * A visão em colunas precisa de uma hierarquia real; buscas e locais
+   * virtuais reúnem itens soltos, então recaem na lista.
+   */
+  get supportsColumns() {
+    return !this.isVirtual && this.searchQuery.length < 2;
+  }
+
+  get inColumnMode() {
+    return saciState.get('viewMode') === 'columns' && this.supportsColumns;
+  }
+
+  /** Conteúdo de cada nível acima do atual, uma coluna por ancestral. */
+  async fetchAncestors() {
+    if (!this.inColumnMode) return [];
+
+    const segments = normalizePath(this.currentPath).split('/').filter(Boolean);
+    const paths = [''];
+    segments.forEach((_, index) => paths.push(segments.slice(0, index + 1).join('/')));
+
+    // O último caminho é o atual, já carregado em this.entries.
+    return Promise.all(paths.slice(0, -1).map(async (path) => ({
+      path,
+      entries: await workspaceFS.list(path, saciState.listOptions())
+    })));
+  }
+
+  async fetchEntries() {
+    if (this.currentPath === 'saci:recent') return workspaceFS.recent(40);
+    if (this.currentPath === 'saci:starred') return workspaceFS.starred();
+
+    if (this.searchQuery.length >= 2) {
+      return workspaceFS.search(this.searchQuery, this.isVirtual ? '' : this.currentPath);
+    }
+
+    return workspaceFS.list(this.currentPath, saciState.listOptions({
+      showHidden: this.isTrash ? true : saciState.get('showHidden')
+    }));
+  }
+
+  renderHeader() {
+    const header = this.querySelector('#pane-header');
+    const label = this.querySelector('#pane-header-path');
+    if (header && label) {
+      header.hidden = !saciState.get('splitView');
+      label.textContent = this.isVirtual
+        ? VIRTUAL[this.currentPath].title
+        : workspaceFS.absolute(this.currentPath);
+    }
+
+    const banner = this.querySelector('#pane-banner');
+    if (!banner) return;
+
+    if (this.searchQuery.length >= 2) {
+      banner.hidden = false;
+      banner.innerHTML = `
+        <paje-symbol name="search" size="14"></paje-symbol>
+        <span>${pluralize(this.entries.length, 'resultado', 'resultados')} para <strong>${escapeHtml(this.searchQuery)}</strong></span>
+      `;
+    } else if (this.isTrash && this.entries.length) {
+      banner.hidden = false;
+      banner.innerHTML = `
+        <paje-symbol name="info" size="14"></paje-symbol>
+        <span>Itens na lixeira podem ser restaurados para a pasta de origem.</span>
+      `;
+    } else {
+      banner.hidden = true;
+      banner.innerHTML = '';
+    }
+  }
+
+  /* --------------------------- renderização --------------------------- */
+
+  renderEntries() {
+    const body = this.querySelector('#pane-body');
+    if (!body) return;
+
+    // A visão em colunas se desenha mesmo com a última coluna vazia: as
+    // colunas anteriores continuam sendo a navegação.
+    if (this.inColumnMode) {
+      body.innerHTML = this.columnsMarkup();
+      this.syncSelectionClasses();
+      this.revealLastColumn();
+      return;
+    }
+
+    if (!this.entries.length) {
+      body.innerHTML = this.emptyStateMarkup();
+      return;
+    }
+
+    const mode = saciState.get('viewMode');
+    if (mode === 'details') {
+      body.innerHTML = this.detailsMarkup();
+    } else if (mode === 'list' || mode === 'columns') {
+      // 'columns' só chega aqui quando não há hierarquia (busca, lixeira,
+      // favoritos): um resultado plano se lê melhor como lista.
+      body.innerHTML = `<div class="saci-list">${this.entries.map((entry, index) => this.rowMarkup(entry, index, false)).join('')}</div>`;
+    } else {
+      body.innerHTML = `<div class="saci-grid" style="--tile: ${saciState.get('tileSize')}px">${this.entries.map((entry, index) => this.tileMarkup(entry, index)).join('')}</div>`;
+    }
+
+    this.syncSelectionClasses();
+  }
+
+  /* ------------------------- visão em colunas ------------------------- */
+
+  /**
+   * Uma coluna por nível, da raiz até a pasta atual — o modo de colunas do
+   * Finder. A última coluna é a listagem corrente, então ela reaproveita toda
+   * a mecânica de seleção, arrasto e menu de contexto dos outros modos.
+   */
+  columnsMarkup() {
+    const chain = [...this.ancestors, { path: this.currentPath, entries: this.entries }];
+
+    return `
+      <div class="saci-columns" id="saci-columns">
+        ${chain.map((column, depth) => this.columnMarkup(
+          column,
+          depth === chain.length - 1,
+          chain[depth + 1]?.path
+        )).join('')}
+      </div>
+    `;
+  }
+
+  /**
+   * @param {{path: string, entries: Array<object>}} column
+   * @param {boolean} isLast Coluna corrente, que aceita seleção e arrasto.
+   * @param {string} [openPath] Filho revelado na coluna seguinte.
+   */
+  columnMarkup(column, isLast, openPath) {
+    if (!column.entries.length) {
+      return `
+        <div class="saci-column ${isLast ? 'is-last' : ''}" data-path="${escapeHtml(column.path)}">
+          <div class="saci-column-empty">
+            <paje-symbol name="folder" size="22"></paje-symbol>
+            <span>Pasta vazia</span>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="saci-column ${isLast ? 'is-last' : ''}" data-path="${escapeHtml(column.path)}">
+        ${column.entries.map((entry, index) => `
+          <div class="saci-col-item ${isLast ? 'saci-item' : ''} ${entry.path === openPath ? 'is-open' : ''}"
+               data-path="${escapeHtml(entry.path)}" data-type="${entry.type}"
+               ${isLast ? `data-index="${index}" draggable="true" role="option"` : `data-nav="${escapeHtml(entry.path)}"`}
+               style="--accent: ${accentOf(entry)}" title="${escapeHtml(entry.name)}">
+            <span class="saci-col-icon">${this.rowIconMarkup(entry)}</span>
+            <span class="saci-col-name">${escapeHtml(entry.name)}</span>
+            ${entry.starred ? '<span class="saci-emblem is-star">★</span>' : ''}
+            ${this.projectDotMarkup(entry)}
+            ${entry.type === 'dir' ? '<paje-symbol name="chevron-right" size="12" class="saci-col-caret"></paje-symbol>' : ''}
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  /** Nas colunas só cabe um ponto na cor do projeto. */
+  projectDotMarkup(entry) {
+    const project = detectProject(entry);
+    if (!project) return '';
+    return `<span class="saci-project-dot" style="--accent: ${project.accent}" title="${escapeHtml(project.label)}"></span>`;
+  }
+
+  /** Mantém a coluna mais profunda visível ao entrar em uma pasta. */
+  revealLastColumn() {
+    const columns = this.querySelector('#saci-columns');
+    if (columns) columns.scrollLeft = columns.scrollWidth;
+  }
+
+  /**
+   * Clique numa coluna anterior: pasta vira a coluna corrente; arquivo faz o
+   * painel recuar até o nível dele e fica selecionado.
+   */
+  enterFromColumn(path, type) {
+    if (type === 'dir') {
+      globalEventBus.emit('saci:pane-navigate', { paneId: this.paneId, path });
+      return;
+    }
+
+    this.pendingSelection = path;
+    globalEventBus.emit('saci:pane-navigate', { paneId: this.paneId, path: parentOf(path) });
+  }
+
+  emptyStateMarkup() {
+    const virtual = VIRTUAL[this.currentPath];
+    const message = this.searchQuery.length >= 2
+      ? `Nenhum item corresponde a "${escapeHtml(this.searchQuery)}".`
+      : (virtual ? virtual.empty : 'Esta pasta está vazia.');
+
+    return `
+      <div class="saci-empty">
+        <paje-icon name="${this.searchQuery ? 'search' : (virtual?.icon || 'files')}" size="56"></paje-icon>
+        <p>${message}</p>
+        ${!virtual && !this.searchQuery ? '<span class="saci-empty-hint">Use o botão <strong>Novo</strong> ou solte arquivos aqui.</span>' : ''}
+      </div>
+    `;
+  }
+
+  /** Miniatura real quando há imagem; caso contrário, o ícone Pajé. */
+  thumbMarkup(entry, size) {
+    if (entry.src) {
+      return `<img class="saci-thumb-img" src="${escapeHtml(entry.src)}" alt="" loading="lazy" decoding="async" />`;
+    }
+    return `${fileIconMarkup(entry, size)}`;
+  }
+
+  /** Nas linhas, miniatura real quando existe; símbolo vetorial caso contrário. */
+  rowIconMarkup(entry) {
+    if (entry.src) {
+      return `<img class="saci-thumb-img" src="${escapeHtml(entry.src)}" alt="" loading="lazy" decoding="async" />`;
+    }
+    return `${fileIconMarkup(entry, 18)}`;
+  }
+
+  /** Selo do tipo de projeto detectado na pasta (saci.md). */
+  projectChipMarkup(entry) {
+    const project = detectProject(entry);
+    if (!project) return '';
+
+    return `<span class="saci-project-chip" style="--accent: ${project.accent}">`
+      + `<span class="saci-project-dot"></span>${escapeHtml(project.label)}`
+      + `${project.git ? '<span class="saci-project-git" title="Repositório git">git</span>' : ''}</span>`;
+  }
+
+  emblemsMarkup(entry) {
+    const emblems = [];
+    if(entry.tags?.length)emblems.push('<span class="saci-emblem is-tag" title="'+escapeHtml(entry.tags.join(', '))+'">#</span>');
+    if (entry.starred) emblems.push('<span class="saci-emblem is-star" title="Favorito">★</span>');
+    if (entry.hidden) emblems.push('<span class="saci-emblem is-hidden" title="Oculto">◍</span>');
+    return emblems.length ? `<span class="saci-emblems">${emblems.join('')}</span>` : '';
+  }
+
+  /** Buscas e locais virtuais reúnem itens de pastas diferentes. */
+  showsOrigin() {
+    return this.searchQuery.length >= 2 || this.currentPath.startsWith('saci:');
+  }
+
+  /** Nesses casos, saber de onde o item veio vale mais que o tamanho. */
+  metaFor(entry) {
+    if (this.showsOrigin()) return entry.parent ? `~/${entry.parent}` : '~';
+    return entry.type === 'dir' ? (entry.childCount == null ? 'Pasta' : pluralize(entry.childCount, 'item', 'itens')) : formatBytes(entry.size);
+  }
+
+  tileMarkup(entry, index) {
+    // Numa pasta de projeto, o tipo diz mais que a contagem de itens.
+    const project = this.projectChipMarkup(entry);
+    const meta = project || this.metaFor(entry);
+
+    return `
+      <div class="saci-item saci-tile" role="option" draggable="true"
+           data-path="${escapeHtml(entry.path)}" data-type="${entry.type}" data-index="${index}"
+           style="--accent: ${accentOf(entry)}" title="${escapeHtml(entry.name)}">
+        <div class="saci-tile-thumb saci-family-${familyOf(entry)}">
+          ${this.thumbMarkup(entry, Math.round(saciState.get('tileSize') * 0.6))}
+          ${this.emblemsMarkup(entry)}
+        </div>
+        <div class="saci-tile-name">${escapeHtml(entry.name)}</div>
+        <div class="saci-tile-meta">${meta}</div>
+      </div>
+    `;
+  }
+
+  rowMarkup(entry, index, detailed) {
+    const size = entry.type === 'dir' ? (entry.childCount == null ? 'Pasta' : pluralize(entry.childCount, 'item', 'itens')) : formatBytes(entry.size);
+    const origin = this.showsOrigin() ? `<span class="saci-row-origin">${escapeHtml(entry.parent ? `~/${entry.parent}` : '~')}</span>` : '';
+
+    return `
+      <div class="saci-item saci-row ${detailed ? 'is-detailed' : ''}" role="option" draggable="true"
+           data-path="${escapeHtml(entry.path)}" data-type="${entry.type}" data-index="${index}"
+           style="--accent: ${accentOf(entry)}">
+        <span class="saci-row-name">
+          <span class="saci-row-icon">${this.rowIconMarkup(entry)}</span>
+          <span class="saci-row-label">${escapeHtml(entry.name)}</span>
+          ${entry.starred ? '<span class="saci-emblem is-star">★</span>' : ''}
+          ${this.projectChipMarkup(entry)}
+          ${origin}
+        </span>
+        ${detailed ? `<span class="saci-row-kind"><span class="saci-chip">${escapeHtml(kindOf(entry))}</span></span>` : ''}
+        <span class="saci-row-size">${size}</span>
+        <span class="saci-row-date">${formatDate(entry.mtime)}</span>
+        ${detailed ? `<span class="saci-row-perm">${escapeHtml(entry.permissions)}</span>` : ''}
+      </div>
+    `;
+  }
+
+  detailsMarkup() {
+    const sortBy = saciState.get('sortBy');
+    const arrow = saciState.get('sortOrder') === 'asc' ? '↑' : '↓';
+    const head = (id, label) => `
+      <button type="button" class="saci-col-head ${sortBy === id ? 'is-sorted' : ''}" data-sort="${id}">
+        ${label}${sortBy === id ? ` <span class="saci-col-arrow">${arrow}</span>` : ''}
+      </button>
+    `;
+
+    return `
+      <div class="saci-details">
+        <div class="saci-details-head">
+          ${head('name', 'Nome')}
+          ${head('type', 'Tipo')}
+          ${head('size', 'Tamanho')}
+          ${head('modified', 'Modificado')}
+          <span class="saci-col-head is-static">Permissões</span>
+        </div>
+        <div class="saci-details-body">
+          ${this.entries.map((entry, index) => this.rowMarkup(entry, index, true)).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  /* ----------------------------- seleção ----------------------------- */
+
+  syncSelectionClasses() {
+    this.querySelectorAll('.saci-item').forEach(item => {
+      item.classList.toggle('is-selected', this.selection.has(item.dataset.path));
+    });
+  }
+
+  selectedEntries() {
+    return this.entries.filter(entry => this.selection.has(entry.path));
+  }
+
+  emitSelection() {
+    globalEventBus.emit('saci:selection-changed', {
+      paneId: this.paneId,
+      path: this.currentPath,
+      total: this.entries.length,
+      entries: this.selectedEntries(),
+      // Todas as imagens da listagem alimentam o carrossel de capas.
+      gallery: this.entries.filter(entry => entry.type === 'file' && (isImageLike(entry) || (entry.src && /\.pdf$/i.test(entry.name))))
+    });
+  }
+
+  /** Seleciona um item pelo caminho, trazendo-o para a área visível. */
+  selectByPath(path) {
+    const index = this.entries.findIndex(entry => entry.path === path);
+    if (index === -1) return;
+
+    this.applySelection(index);
+    this.querySelector(`.saci-item[data-index="${index}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
+
+  applySelection(index, { additive = false, range = false } = {}) {
+    const entry = this.entries[index];
+    if (!entry) return;
+
+    if (range && this.anchorIndex >= 0) {
+      const [start, end] = [this.anchorIndex, index].sort((a, b) => a - b);
+      if (!additive) this.selection.clear();
+      for (let i = start; i <= end; i += 1) this.selection.add(this.entries[i].path);
+    } else if (additive) {
+      if (this.selection.has(entry.path)) {
+        this.selection.delete(entry.path);
+      } else {
+        this.selection.add(entry.path);
+      }
+      this.anchorIndex = index;
+    } else {
+      this.selection.clear();
+      this.selection.add(entry.path);
+      this.anchorIndex = index;
+    }
+
+    this.syncSelectionClasses();
+    this.emitSelection();
+  }
+
+  selectAll() {
+    this.entries.forEach(entry => this.selection.add(entry.path));
+    this.syncSelectionClasses();
+    this.emitSelection();
+  }
+
+  clearSelection() {
+    this.selection.clear();
+    this.anchorIndex = -1;
+    this.syncSelectionClasses();
+    this.emitSelection();
+  }
+
+  focusPane() {
+    globalEventBus.emit('saci:pane-focus', this.paneId);
+  }
+
+  /* ------------------------------ ações ------------------------------ */
+
+  open(entry) {
+    if (!entry) return;
+    if (this.isTrash) {
+      const bounds = this.getBoundingClientRect();
+      SaciContextMenu.open(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2, this.contextItemsFor(entry));
+      return;
+    }
+    if (entry.type === 'dir') {
+      globalEventBus.emit('saci:pane-navigate', { paneId: this.paneId, path: entry.path });
+    } else {
+      globalEventBus.emit('saci:open-file', entry);
+    }
+  }
+
+  contextItemsFor(entry) {
+    const selected = this.selectedEntries();
+    const many = selected.length > 1;
+    const paths = selected.map(item => item.path);
+
+    if (this.isTrash) {
+      return [
+        { label: 'Restaurar', icon: 'restore', action: () => globalEventBus.emit('saci:restore-items', { paths }) },
+        { separator: true },
+        { label: many ? `Excluir ${selected.length} itens` : 'Excluir definitivamente', icon: 'trash', danger: true, action: () => globalEventBus.emit('saci:delete-items', { paths }) }
+      ];
+    }
+
+    return [
+      { label: 'Abrir', icon: 'chevron-right', shortcut: 'Enter', action: () => this.open(entry) },
+      ...(entry.type === 'dir' ? [{ label: 'Abrir em nova aba', icon: 'plus', action: () => globalEventBus.emit('saci:tab-new', entry.path) }] : []),
+      { separator: true },
+      { label: 'Copiar', icon: 'copy', shortcut: 'Ctrl+C', action: () => globalEventBus.emit('saci:clipboard', { mode: 'copy', paths }) },
+      { label: 'Recortar', icon: 'cut', shortcut: 'Ctrl+X', action: () => globalEventBus.emit('saci:clipboard', { mode: 'cut', paths }) },
+      { label: 'Duplicar', icon: 'copy', action: () => globalEventBus.emit('saci:duplicate-items', { paths }) },
+      { separator: true },
+      ...this.archiveItems(entry, selected),
+      { label: 'Renomear', icon: 'edit', shortcut: 'F2', disabled: many, action: () => globalEventBus.emit('saci:rename-item', { path: entry.path }) },
+      { label: entry.starred ? 'Remover dos favoritos' : 'Adicionar aos favoritos', icon: 'star', action: () => globalEventBus.emit('saci:star-items', { paths }) },
+      ...(entry.type==='file'&&!many?[{label:'Editar tags',icon:'filter',action:()=>globalEventBus.emit('saci:edit-tags',entry)}]:[]),
+      { label: 'Copiar caminho', icon: 'share', action: () => globalEventBus.emit('saci:copy-path', { path: entry.path }) },
+      { separator: true },
+      { label: many ? `Mover ${selected.length} itens para a lixeira` : 'Mover para a lixeira', icon: 'trash', shortcut: 'Delete', danger: true, action: () => globalEventBus.emit('saci:trash-items', { paths }) }
+    ];
+  }
+
+  /**
+   * O menu muda com o tipo: compactados oferecem extração, o resto oferece
+   * compactação (saci.md).
+   */
+  archiveItems(entry, selected) {
+    const paths = selected.map(item => item.path);
+
+    if (selected.length === 1 && familyOf(entry) === 'archive') {
+      return [
+        { separator: true },
+        { label: 'Extrair aqui', icon: 'package', action: () => globalEventBus.emit('saci:extract-items', { path: entry.path, into: this.currentPath }) },
+        { label: 'Extrair para uma pasta', icon: 'folder', action: () => globalEventBus.emit('saci:extract-items', { path: entry.path, into: null }) }
+      ];
+    }
+
+    return [
+      { separator: true },
+      { label: 'Compactar em .zip', icon: 'archive', action: () => globalEventBus.emit('saci:compress-items', { paths, format: 'zip' }) },
+      { label: 'Compactar em .tar.gz', icon: 'archive', action: () => globalEventBus.emit('saci:compress-items', { paths, format: 'tar.gz' }) }
+    ];
+  }
+
+  contextItemsForBackground() {
+    const clipboard = saciState.get('clipboard');
+
+    if (this.isTrash) {
+      return [
+        { label: 'Esvaziar a lixeira', icon: 'trash', danger: true, disabled: !this.entries.length, action: () => globalEventBus.emit('saci:empty-trash') }
+      ];
+    }
+
+    return [
+      { label: 'Nova pasta', icon: 'folder', shortcut: 'Ctrl+Shift+N', action: () => globalEventBus.emit('saci:create-folder') },
+      { label: 'Novo arquivo de texto', icon: 'document', action: () => globalEventBus.emit('saci:create-file') },
+      { separator: true },
+      { label: 'Colar', icon: 'paste', shortcut: 'Ctrl+V', disabled: !clipboard, action: () => globalEventBus.emit('saci:paste') },
+      { label: 'Selecionar tudo', icon: 'filter', shortcut: 'Ctrl+A', action: () => this.selectAll() },
+      { separator: true },
+      { label: 'Recarregar', icon: 'refresh', shortcut: 'F5', action: () => globalEventBus.emit('saci:refresh') },
+      { label: 'Abrir terminal aqui', icon: 'terminal', shortcut: 'F4', action: () => saciState.set('terminalOpen', true) }
+    ];
+  }
+
+  /* ------------------------ eventos delegados ------------------------ */
+
+  setupEvents() {
+    const body = this.querySelector('#pane-body');
+
+    this.listen(this.querySelector('#pane-close'), 'click', () => saciState.set('splitView', false));
+
+    this.listen(body, 'pointerdown', () => this.focusPane());
+    this.listen(body, 'wheel', event => {
+      const column = event.target.closest('.saci-column');
+      if (!column || event.ctrlKey || event.shiftKey || event.deltaX || !event.deltaY) return;
+      if (column.scrollHeight > column.clientHeight) return;
+      const strip = column.parentElement;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? strip.clientWidth : 1;
+      const before = strip.scrollLeft;
+      strip.scrollLeft += event.deltaY * unit;
+      if (strip.scrollLeft !== before) event.preventDefault();
+    }, { passive: false });
+
+    this.listen(body, 'click', (event) => {
+      const sortHead = event.target.closest('[data-sort]');
+      if (sortHead) {
+        saciState.applySort(sortHead.dataset.sort);
+        return;
+      }
+
+      // Item de uma coluna anterior: recua para aquele nível.
+      const ancestor = event.target.closest('[data-nav]');
+      if (ancestor) return this.enterFromColumn(ancestor.dataset.nav, ancestor.dataset.type);
+
+      const item = event.target.closest('.saci-item');
+      if (!item) {
+        if (!event.target.closest('.saci-col-head')) this.clearSelection();
+        return;
+      }
+
+      const additive = event.ctrlKey || event.metaKey;
+      const range = event.shiftKey;
+
+      // Nas colunas, um clique simples numa pasta já revela o nível seguinte;
+      // com modificador, o clique volta a ser apenas seleção.
+      if (this.inColumnMode && item.dataset.type === 'dir' && !additive && !range) {
+        this.applySelection(Number(item.dataset.index));
+        globalEventBus.emit('saci:pane-navigate', { paneId: this.paneId, path: item.dataset.path });
+        return;
+      }
+
+      this.applySelection(Number(item.dataset.index), { additive, range });
+    });
+
+    this.listen(body, 'dblclick', (event) => {
+      const item = event.target.closest('.saci-item');
+      if (!item) return;
+      this.open(this.entries[Number(item.dataset.index)]);
+    });
+
+    this.listen(body, 'contextmenu', (event) => {
+      event.preventDefault();
+      this.focusPane();
+
+      const item = event.target.closest('.saci-item');
+      if (item) {
+        const index = Number(item.dataset.index);
+        if (!this.selection.has(item.dataset.path)) this.applySelection(index);
+        SaciContextMenu.open(event.clientX, event.clientY, this.contextItemsFor(this.entries[index]));
+      } else {
+        SaciContextMenu.open(event.clientX, event.clientY, this.contextItemsForBackground());
+      }
+    });
+
+    this.bindDragAndDrop(body);
+    this.bindMarquee(body);
+    this.bindKeyboard(body);
+
+    globalEventBus.on('saci:pane-focus', (paneId) => {
+      this.classList.toggle('is-active', paneId === this.paneId);
+    });
+
+    // Mudanças de preferências que exigem novo desenho ou nova consulta.
+    // Entrar no modo de colunas exige carregar os níveis acima.
+    saciState.subscribe('viewMode', () => this.reload());
+    saciState.subscribe('tileSize', () => {
+      if (saciState.get('viewMode') === 'grid') this.renderEntries();
+    });
+    saciState.subscribe('sortBy', () => this.reload());
+    saciState.subscribe('sortOrder', () => this.reload());
+    saciState.subscribe('showHidden', () => this.reload());
+    saciState.subscribe('splitView', () => this.renderHeader());
+  }
+
+  bindDragAndDrop(body) {
+    // Pastas de qualquer coluna aceitam itens soltos, não só a coluna corrente.
+    const DROPPABLE = '.saci-item[data-type="dir"], .saci-col-item[data-type="dir"]';
+
+    this.listen(body, 'dragstart', (event) => {
+      const item = event.target.closest('.saci-item');
+      if (!item) return;
+
+      if (!this.selection.has(item.dataset.path)) {
+        this.applySelection(Number(item.dataset.index));
+      }
+
+      const paths = [...this.selection];
+      event.dataTransfer.effectAllowed = 'copyMove';
+      event.dataTransfer.setData('application/x-saci-items', JSON.stringify(paths));
+      event.dataTransfer.setData('text/plain', paths.map(path => workspaceFS.absolute(path)).join('\n'));
+      body.classList.add('is-dragging');
+    });
+
+    this.listen(body, 'dragend', () => {
+      body.classList.remove('is-dragging');
+      this.querySelectorAll('.is-drop-target').forEach(el => el.classList.remove('is-drop-target'));
+    });
+
+    this.listen(body, 'dragover', (event) => {
+      const folder = event.target.closest(DROPPABLE);
+      event.preventDefault();
+      event.dataTransfer.dropEffect = event.ctrlKey ? 'copy' : 'move';
+
+      this.querySelectorAll('.is-drop-target').forEach(el => {
+        if (el !== folder) el.classList.remove('is-drop-target');
+      });
+      if (folder) folder.classList.add('is-drop-target');
+      body.classList.toggle('is-drop-zone', !folder);
+    });
+
+    this.listen(body, 'dragleave', (event) => {
+      if (event.target === body) body.classList.remove('is-drop-zone');
+    });
+
+    this.listen(body, 'drop', (event) => {
+      event.preventDefault();
+      body.classList.remove('is-drop-zone');
+
+      const folder = event.target.closest(DROPPABLE);
+      folder?.classList.remove('is-drop-target');
+
+      let paths = [];
+      try {
+        paths = JSON.parse(event.dataTransfer.getData('application/x-saci-items') || '[]');
+      } catch {
+        return;
+      }
+      if (!paths.length) return;
+
+      const destination = folder ? folder.dataset.path : this.currentPath;
+      if (this.isVirtual && !folder) return;
+
+      globalEventBus.emit(event.ctrlKey ? 'saci:copy-items' : 'saci:move-items', { paths, destination });
+    });
+  }
+
+  /** Seleção por laço iniciada em área vazia do painel. */
+  bindMarquee(body) {
+    this.listen(body, 'mousedown', (event) => {
+      // A visão em colunas navega em vez de varrer área — sem laço nela.
+      if (this.inColumnMode) return;
+      if (event.button !== 0 || event.target.closest('.saci-item') || event.target.closest('.saci-col-head')) return;
+
+      const bodyRect = body.getBoundingClientRect();
+      const origin = {
+        x: event.clientX - bodyRect.left + body.scrollLeft,
+        y: event.clientY - bodyRect.top + body.scrollTop
+      };
+
+      const box = document.createElement('div');
+      box.className = 'saci-marquee';
+      body.appendChild(box);
+
+      const baseline = (event.ctrlKey || event.metaKey) ? new Set(this.selection) : new Set();
+
+      const onMove = (moveEvent) => {
+        const current = {
+          x: moveEvent.clientX - bodyRect.left + body.scrollLeft,
+          y: moveEvent.clientY - bodyRect.top + body.scrollTop
+        };
+        const rect = {
+          left: Math.min(origin.x, current.x),
+          top: Math.min(origin.y, current.y),
+          width: Math.abs(current.x - origin.x),
+          height: Math.abs(current.y - origin.y)
+        };
+
+        Object.assign(box.style, {
+          left: `${rect.left}px`,
+          top: `${rect.top}px`,
+          width: `${rect.width}px`,
+          height: `${rect.height}px`
+        });
+
+        this.selection = new Set(baseline);
+        this.querySelectorAll('.saci-item').forEach(item => {
+          const itemRect = {
+            left: item.offsetLeft,
+            top: item.offsetTop,
+            right: item.offsetLeft + item.offsetWidth,
+            bottom: item.offsetTop + item.offsetHeight
+          };
+          const intersects = itemRect.left < rect.left + rect.width
+            && itemRect.right > rect.left
+            && itemRect.top < rect.top + rect.height
+            && itemRect.bottom > rect.top;
+
+          if (intersects) this.selection.add(item.dataset.path);
+        });
+        this.syncSelectionClasses();
+      };
+
+      const onUp = () => {
+        box.remove();
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        this.emitSelection();
+      };
+
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+  }
+
+  bindKeyboard(body) {
+    this.listen(body, 'keydown', (event) => {
+      const mode = saciState.get('viewMode');
+      const columns = mode === 'grid' ? this.columnCount() : 1;
+      let handled = true;
+
+      switch (event.key) {
+        case 'ArrowRight':
+          if (this.inColumnMode) this.enterSelectedFolder();
+          else this.moveFocus(1, event);
+          break;
+        case 'ArrowLeft':
+          if (this.inColumnMode) globalEventBus.emit('saci:navigate-up');
+          else this.moveFocus(-1, event);
+          break;
+        case 'ArrowDown': this.moveFocus(columns, event); break;
+        case 'ArrowUp': this.moveFocus(-columns, event); break;
+        case 'Home': this.applySelection(0, { range: event.shiftKey }); break;
+        case 'End': this.applySelection(this.entries.length - 1, { range: event.shiftKey }); break;
+        case 'Enter': this.open(this.selectedEntries()[0]); break;
+        case 'Backspace':
+          globalEventBus.emit('saci:navigate-up');
+          break;
+        case 'Escape': this.clearSelection(); break;
+        default: handled = false;
+      }
+
+      if (handled) event.preventDefault();
+    });
+  }
+
+  /** Seta para a direita nas colunas: entra na pasta selecionada. */
+  enterSelectedFolder() {
+    const entry = this.selectedEntries()[0];
+    if (entry?.type === 'dir') {
+      globalEventBus.emit('saci:pane-navigate', { paneId: this.paneId, path: entry.path });
+    }
+  }
+
+  moveFocus(step, event) {
+    if (!this.entries.length) return;
+    const current = this.anchorIndex >= 0 ? this.anchorIndex : 0;
+    const next = Math.max(0, Math.min(this.entries.length - 1, current + step));
+
+    this.applySelection(next, { range: event.shiftKey });
+    this.anchorIndex = event.shiftKey ? this.anchorIndex : next;
+    this.querySelector(`.saci-item[data-index="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** Quantidade de colunas visíveis na grade, medida pela posição vertical dos itens. */
+  columnCount() {
+    const items = [...this.querySelectorAll('.saci-item')];
+    if (!items.length) return 1;
+    const firstTop = items[0].offsetTop;
+    const count = items.filter(item => item.offsetTop === firstTop).length;
+    return Math.max(1, count);
+  }
+
+  /** Caminho da pasta acima da atual — usado pelo SaciApp. */
+  parentPath() {
+    return parentOf(this.currentPath);
+  }
+}
+
+if (!customElements.get('saci-file-pane')) {
+  customElements.define('saci-file-pane', SaciFilePane);
+}

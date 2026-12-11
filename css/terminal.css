@@ -1,0 +1,172 @@
+/* ==========================================================================
+   Saci — Terminal integrado
+   ========================================================================== */
+
+saci-terminal {
+  flex: 0 0 var(--saci-terminal-height);
+  height: var(--saci-terminal-height);
+  display: flex;
+  min-height: 0;
+  border-top: 1px solid var(--paje-color-border);
+  animation: saci-term-in 0.18s ease-out;
+}
+
+@keyframes saci-term-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.saci-term {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background-color: #0B0B0B;
+  font-family: var(--paje-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: #D8D8D8;
+}
+
+[data-theme="light"] .saci-term {
+  background-color: #14161A;
+}
+
+.saci-term-head {
+  display: flex;
+  align-items: center;
+  gap: var(--paje-space-2);
+  padding: var(--paje-space-2) var(--paje-space-3);
+  background-color: #141414;
+  border-bottom: 1px solid #222;
+  font-family: var(--paje-font-sans);
+  font-size: 11px;
+  color: #8A8A8A;
+}
+
+.saci-term-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--paje-radius-full);
+  background-color: var(--paje-color-success);
+  box-shadow: 0 0 6px var(--paje-color-success);
+}
+
+.saci-term-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saci-term-title span {
+  color: var(--paje-color-primary);
+}
+
+.saci-term-head-actions {
+  display: flex;
+  gap: var(--paje-space-1);
+}
+
+.saci-term-btn {
+  padding: 2px var(--paje-space-2);
+  border-radius: var(--paje-radius-sm);
+  font-size: 10.5px;
+  color: #8A8A8A;
+  cursor: pointer;
+  transition: background-color var(--paje-transition-fast), color var(--paje-transition-fast);
+}
+
+.saci-term-btn:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+  color: #FFFFFF;
+}
+
+.saci-term-output {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--paje-space-3) var(--paje-space-4);
+  cursor: text;
+}
+
+.saci-term-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--paje-space-2);
+  margin-bottom: var(--paje-space-3);
+  padding-bottom: var(--paje-space-2);
+  border-bottom: 1px solid #1E1E1E;
+  color: #6E6E6E;
+  font-size: 11px;
+  letter-spacing: 0.3px;
+}
+
+.saci-term-banner strong {
+  color: var(--paje-color-primary);
+  letter-spacing: 1.4px;
+}
+
+.saci-term-banner b {
+  color: var(--paje-color-warning);
+  font-weight: var(--paje-font-weight-semibold);
+}
+
+.saci-term-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.saci-term-line.is-echo { color: #6E6E6E; }
+.saci-term-line.is-error { color: var(--paje-color-danger); }
+.saci-term-line.is-success { color: var(--paje-color-success); }
+.saci-term-line.is-warning { color: var(--paje-color-warning); }
+.saci-term-line.is-dim { color: #6E6E6E; }
+
+.saci-term-echo b { color: var(--paje-color-primary); }
+.saci-term-echo i { color: #4FA3D1; font-style: normal; }
+
+.saci-term-dir { color: #4FA3D1; }
+.saci-term-dim { color: #6E6E6E; }
+
+.saci-term-pre {
+  margin: var(--paje-space-1) 0;
+  padding: var(--paje-space-2) var(--paje-space-3);
+  border-left: 2px solid var(--paje-color-primary);
+  background-color: rgba(255, 255, 255, 0.03);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.saci-term-input-row {
+  display: flex;
+  align-items: center;
+  gap: var(--paje-space-2);
+  padding: var(--paje-space-2) var(--paje-space-4);
+  background-color: #0F0F0F;
+  border-top: 1px solid #1F1F1F;
+}
+
+.saci-term-prompt {
+  flex: 0 0 auto;
+  color: #8A8A8A;
+  white-space: nowrap;
+}
+
+.saci-term-prompt b { color: var(--paje-color-primary); font-weight: var(--paje-font-weight-semibold); }
+.saci-term-prompt i { color: #4FA3D1; font-style: normal; }
+
+.saci-term-input-row input {
+  flex: 1;
+  min-width: 0;
+  color: #FFFFFF;
+  background: transparent;
+  font-family: inherit;
+  font-size: inherit;
+  caret-color: var(--paje-color-primary);
+}
+
+.saci-term-input-row input::placeholder {
+  color: #4A4A4A;
+}

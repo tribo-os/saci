@@ -1,0 +1,119 @@
+/* ==========================================================================
+   Saci File Manager — Folha de estilo principal
+   Construída sobre os tokens do Pajé UI; adiciona apenas o vocabulário
+   visual específico do gerenciador de arquivos.
+   ========================================================================== */
+
+@import url('shell.css');
+@import url('sidebar.css');
+@import url('panes.css');
+@import url('preview.css');
+@import url('terminal.css');
+@import url('overlays.css');
+
+:root {
+  /* Dimensões da janela */
+  --saci-sidebar-width: 246px;
+  --saci-preview-width: 300px;
+  --saci-terminal-height: 230px;
+  --saci-column-width: 216px;
+  --saci-titlebar-height: 42px;
+  --saci-toolbar-height: 52px;
+  --saci-statusbar-height: 30px;
+  --saci-window-inset: 18px;
+
+  /* Superfícies derivadas (adaptam-se a cada tema) */
+  --saci-hover: rgba(255, 255, 255, 0.065);
+  --saci-hover-strong: rgba(255, 255, 255, 0.11);
+  --saci-sunken: rgba(0, 0, 0, 0.28);
+  --saci-tint: rgba(230, 126, 34, 0.16);
+  --saci-tint-strong: rgba(230, 126, 34, 0.28);
+  --saci-divider: var(--paje-color-border-subtle);
+  --saci-chrome: #181818;
+  --saci-chrome-alt: #1E1E1E;
+
+  /* Tipografia de interface densa */
+  --saci-ui-size: 13px;
+  --saci-ui-size-sm: 11.5px;
+}
+
+[data-theme="light"] {
+  --saci-hover: rgba(0, 0, 0, 0.05);
+  --saci-hover-strong: rgba(0, 0, 0, 0.09);
+  --saci-sunken: rgba(0, 0, 0, 0.045);
+  --saci-tint: rgba(230, 126, 34, 0.14);
+  --saci-tint-strong: rgba(230, 126, 34, 0.26);
+  --saci-chrome: #FFFFFF;
+  --saci-chrome-alt: #F2F4F7;
+}
+
+html, body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--saci-ui-size);
+}
+
+/* A área de trabalho do Pajé aparece atrás da janela do Saci. */
+body {
+  background-color: var(--paje-color-bg);
+  background-image:
+    linear-gradient(rgba(8, 8, 8, 0.55), rgba(8, 8, 8, 0.75)),
+    url('../../../paje-branding/output/wallpapers/master/paje_dark_tribal.png');
+  background-size: cover;
+  background-position: center;
+}
+
+[data-theme="light"] body {
+  background-image:
+    linear-gradient(rgba(245, 247, 250, 0.7), rgba(228, 231, 235, 0.82)),
+    url('../../../paje-branding/output/wallpapers/master/paje_default.png');
+}
+
+/* Rolagem discreta em toda a aplicação. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--paje-color-border) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--paje-color-border);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: var(--paje-radius-full);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--paje-color-primary);
+}
+
+*::-webkit-scrollbar-corner,
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* O atributo hidden precisa vencer os display: flex dos componentes. */
+[hidden] {
+  display: none !important;
+}
+
+::selection {
+  background-color: var(--saci-tint-strong);
+  color: var(--paje-color-text);
+}
+
+kbd {
+  font-family: var(--paje-font-mono);
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: var(--paje-radius-sm);
+  background-color: var(--saci-sunken);
+  border: 1px solid var(--paje-color-border);
+  color: var(--paje-color-text-muted);
+  white-space: nowrap;
+}

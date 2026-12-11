@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "local": "Workspace",
+  "protocol": "s3",
+  "libraries": {
+    "Pictures": {"bucket": "pictures", "compression": "lz4"},
+    "Music": {"bucket": "music", "compression": "lz4"},
+    "Videos": {"bucket": "videos", "compression": "lz4"},
+    "Documents": {"bucket": "documents", "compression": "lz4"},
+    "Books": {"bucket": "books", "compression": "lz4"},
+    "Models3D": {"bucket": "models-3d", "compression": "lz4"}
+  },
+  "local_only": ["Downloads", "Projects", "Desktop"],
+  "compression_backend": "ZFS datasets",
+  "automatic_upload": false,
+  "sharing": "loopback-only until explicit TLS setup"
+}

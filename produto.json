@@ -1,0 +1,7 @@
+{
+  "nome": "Saci",
+  "versao": "0.1.0",
+  "categoria": "Sistema",
+  "descricao": "gerenciador de arquivos do Tribo OS.",
+  "licenca": "BSD-2-Clause"
+}

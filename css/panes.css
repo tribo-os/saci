@@ -1,0 +1,615 @@
+/* ==========================================================================
+   Saci — Painéis de arquivos: ícones, lista, detalhes e seleção
+   ========================================================================== */
+
+saci-file-pane {
+  flex: 1 1 0;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--paje-color-bg);
+}
+
+.saci-app-window.is-split #pane-primary {
+  border-right: 1px solid var(--paje-color-border);
+}
+
+/* Em tela dividida, o painel ativo recebe um realce discreto. */
+.saci-app-window.is-split saci-file-pane.is-active .saci-pane-header {
+  color: var(--paje-color-primary);
+  box-shadow: inset 0 2px 0 var(--paje-color-primary);
+}
+
+.saci-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.saci-pane-header {
+  display: flex;
+  align-items: center;
+  gap: var(--paje-space-2);
+  padding: var(--paje-space-2) var(--paje-space-3);
+  background-color: var(--saci-chrome);
+  border-bottom: 1px solid var(--paje-color-border-subtle);
+  font-size: var(--saci-ui-size-sm);
+  color: var(--paje-color-text-muted);
+}
+
+.saci-pane-path {
+  flex: 1;
+  font-family: var(--paje-font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saci-pane-close {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--paje-radius-sm);
+  font-size: 10px;
+  color: var(--paje-color-text-muted);
+  cursor: pointer;
+}
+
+.saci-pane-close:hover {
+  background-color: var(--paje-color-danger);
+  color: #FFFFFF;
+}
+
+.saci-pane-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--paje-space-2);
+  padding: var(--paje-space-2) var(--paje-space-4);
+  background-color: var(--saci-tint);
+  border-bottom: 1px solid var(--saci-tint-strong);
+  font-size: var(--saci-ui-size-sm);
+  color: var(--paje-color-text);
+}
+
+.saci-pane-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+}
+
+.saci-pane-body.is-loading {
+  opacity: 0.45;
+}
+
+.saci-pane-body.is-drop-zone::after {
+  content: '';
+  position: absolute;
+  inset: var(--paje-space-2);
+  border: 2px dashed var(--paje-color-primary);
+  border-radius: var(--paje-radius-lg);
+  background-color: rgba(230, 126, 34, 0.06);
+  pointer-events: none;
+}
+
+/* --------------------------- visão de ícones --------------------------- */
+
+.saci-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--tile, 104px), 1fr));
+  gap: var(--paje-space-2);
+  padding: var(--paje-space-4);
+  align-content: start;
+}
+
+.saci-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--paje-space-1);
+  padding: var(--paje-space-3) var(--paje-space-2);
+  border-radius: var(--paje-radius-lg);
+  border: 1px solid transparent;
+  cursor: pointer;
+  text-align: center;
+  transition: background-color var(--paje-transition-fast), border-color var(--paje-transition-fast), transform var(--paje-transition-fast);
+}
+
+.saci-tile:hover {
+  background-color: var(--saci-hover);
+}
+
+.saci-tile-thumb {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--tile, 104px) * 0.62);
+  height: calc(var(--tile, 104px) * 0.62);
+  border-radius: var(--paje-radius-md);
+  transition: transform var(--paje-transition-fast);
+}
+
+.saci-tile:hover .saci-tile-thumb {
+  transform: translateY(-2px);
+}
+
+/* Miniaturas reais ganham moldura; ícones ficam soltos. */
+.saci-thumb-img,
+.saci-thumb-svg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: var(--paje-radius-md);
+  border: 1px solid var(--paje-color-border);
+  background-color: var(--saci-sunken);
+  box-shadow: var(--paje-shadow-sm);
+}
+
+.saci-thumb-svg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12%;
+}
+
+.saci-thumb-svg svg {
+  width: 100%;
+  height: 100%;
+}
+
+.saci-tile-name {
+  /* Duas linhas fixas mantêm o tamanho alinhado entre blocos vizinhos. */
+  min-height: 2.6em;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--paje-color-text);
+  max-width: 100%;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.saci-tile-meta {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9.5px;
+  color: var(--paje-color-text-muted);
+  letter-spacing: 0.2px;
+}
+
+/* --------------------------------- emblemas --------------------------------- */
+
+.saci-emblems {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: flex;
+  gap: 2px;
+}
+
+.saci-emblem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: var(--paje-radius-full);
+  font-size: 9px;
+  line-height: 1;
+  background-color: var(--paje-color-surface-elevated);
+  border: 1px solid var(--paje-color-border);
+  box-shadow: var(--paje-shadow-sm);
+}
+
+.saci-emblem.is-star { color: var(--paje-color-accent); }
+.saci-emblem.is-hidden { color: var(--paje-color-text-muted); }
+
+.saci-row .saci-emblem {
+  width: auto;
+  height: auto;
+  border: none;
+  background: none;
+  box-shadow: none;
+  font-size: 10px;
+}
+
+/* ----------------------- visão de lista e detalhes ----------------------- */
+
+.saci-list,
+.saci-details-body {
+  display: flex;
+  flex-direction: column;
+  padding: var(--paje-space-2) var(--paje-space-3);
+}
+
+.saci-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px 150px;
+  align-items: center;
+  gap: var(--paje-space-3);
+  padding: var(--paje-space-2) var(--paje-space-3);
+  border-radius: var(--paje-radius-md);
+  border: 1px solid transparent;
+  font-size: var(--saci-ui-size);
+  cursor: pointer;
+  transition: background-color var(--paje-transition-fast);
+}
+
+.saci-row.is-detailed {
+  grid-template-columns: minmax(0, 1fr) 150px 110px 150px 110px;
+}
+
+.saci-row:hover {
+  background-color: var(--saci-hover);
+}
+
+/* Listra sutil melhora a leitura em listas longas. */
+.saci-row:nth-child(even) {
+  background-color: rgba(255, 255, 255, 0.015);
+}
+
+[data-theme="light"] .saci-row:nth-child(even) {
+  background-color: rgba(0, 0, 0, 0.018);
+}
+
+.saci-row-name {
+  display: flex;
+  align-items: center;
+  gap: var(--paje-space-3);
+  min-width: 0;
+}
+
+.saci-row-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+}
+
+.saci-row-icon .saci-thumb-img,
+.saci-row-icon .saci-thumb-svg {
+  border-radius: var(--paje-radius-sm);
+  box-shadow: none;
+}
+
+/* O símbolo de tipo herda a cor da família do arquivo. */
+.saci-row-icon paje-symbol {
+  color: var(--accent, var(--paje-color-text-muted));
+}
+
+.saci-row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saci-row-origin {
+  flex: 0 1 auto;
+  padding: 1px var(--paje-space-2);
+  border-radius: var(--paje-radius-full);
+  background-color: var(--saci-sunken);
+  font-family: var(--paje-font-mono);
+  font-size: 10px;
+  color: var(--paje-color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saci-row-size,
+.saci-row-date,
+.saci-row-perm {
+  font-size: var(--saci-ui-size-sm);
+  color: var(--paje-color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saci-row-size {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.saci-row-perm {
+  font-family: var(--paje-font-mono);
+  font-size: 10.5px;
+}
+
+.saci-chip {
+  display: inline-block;
+  max-width: 100%;
+  padding: 1px var(--paje-space-2);
+  border-radius: var(--paje-radius-full);
+  font-size: 10px;
+  color: var(--accent, var(--paje-color-text-muted));
+  background-color: color-mix(in srgb, var(--accent, #7F8C8D) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #7F8C8D) 34%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------- visão em colunas ---------------------------- */
+
+/* Miller columns: um nível da hierarquia por coluna, rolagem horizontal
+   acompanhando a profundidade. */
+.saci-columns {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+  overflow-x: scroll;
+  scrollbar-width: auto;
+  scrollbar-color: var(--paje-color-text-muted) var(--saci-chrome);
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+
+.saci-column {
+  flex: 0 0 var(--saci-column-width, 216px);
+  width: var(--saci-column-width, 216px);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--paje-space-2);
+  overflow-y: auto;
+  border-right: 1px solid var(--paje-color-border-subtle);
+  background-color: rgba(0, 0, 0, 0.12);
+}
+
+[data-theme="light"] .saci-column {
+  background-color: rgba(0, 0, 0, 0.02);
+}
+
+/* A coluna corrente é a que recebe seleção, arrasto e menu. Ela pode crescer
+   um pouco, mas não se espalha pela largura toda: nomes muito afastados do
+   indicador de projeto ficariam difíceis de associar. */
+.saci-column.is-last {
+  background-color: transparent;
+  flex: 1 0 var(--saci-column-width, 216px);
+  max-width: calc(var(--saci-column-width, 216px) * 1.8);
+}
+
+.saci-column-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--paje-space-2);
+  height: 100%;
+  color: var(--paje-color-text-muted);
+  font-size: var(--saci-ui-size-sm);
+}
+
+.saci-column-empty paje-symbol {
+  opacity: 0.3;
+}
+
+.saci-col-item {
+  display: flex;
+  align-items: center;
+  gap: var(--paje-space-2);
+  padding: var(--paje-space-2);
+  border-radius: var(--paje-radius-md);
+  border: 1px solid transparent;
+  font-size: var(--saci-ui-size);
+  cursor: pointer;
+  transition: background-color var(--paje-transition-fast);
+}
+
+.saci-col-item:hover {
+  background-color: var(--saci-hover);
+}
+
+/* Item cuja pasta está aberta na coluna seguinte. */
+.saci-col-item.is-open {
+  background-color: var(--saci-hover-strong);
+}
+
+.saci-col-item.is-open .saci-col-caret {
+  color: var(--paje-color-primary);
+}
+
+.saci-col-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  color: var(--accent, var(--paje-color-text-muted));
+}
+
+.saci-col-icon .saci-thumb-img,
+.saci-col-icon .saci-thumb-svg {
+  border-radius: var(--paje-radius-sm);
+  box-shadow: none;
+}
+
+.saci-col-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saci-col-caret {
+  flex: 0 0 auto;
+  color: var(--paje-color-text-muted);
+  opacity: 0.7;
+}
+
+/* --------------------------- cabeçalho de detalhes --------------------------- */
+
+.saci-details {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.saci-details-head {
+  position: sticky;
+  top: 0;
+  z-index: var(--paje-z-surface);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 110px 150px 110px;
+  gap: var(--paje-space-3);
+  padding: var(--paje-space-2) calc(var(--paje-space-3) * 2);
+  background-color: var(--saci-chrome);
+  border-bottom: 1px solid var(--paje-color-border);
+}
+
+.saci-col-head {
+  display: flex;
+  align-items: center;
+  gap: var(--paje-space-1);
+  font-size: 10.5px;
+  font-weight: var(--paje-font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--paje-color-text-muted);
+  cursor: pointer;
+  border-radius: var(--paje-radius-sm);
+  padding: 2px 4px;
+  transition: color var(--paje-transition-fast), background-color var(--paje-transition-fast);
+}
+
+.saci-col-head:hover:not(.is-static) {
+  background-color: var(--saci-hover);
+  color: var(--paje-color-text);
+}
+
+.saci-col-head.is-sorted {
+  color: var(--paje-color-primary);
+}
+
+.saci-col-head.is-static {
+  cursor: default;
+}
+
+.saci-col-arrow {
+  font-size: 10px;
+}
+
+/* O cabeçalho de tamanho acompanha o alinhamento dos valores. */
+.saci-col-head[data-sort="size"] {
+  justify-content: flex-end;
+}
+
+/* ------------------------------ selo de projeto ------------------------------ */
+
+/* Pastas reconhecidas como projeto anunciam o tipo em vez da contagem. */
+.saci-project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 1px var(--paje-space-2);
+  border-radius: var(--paje-radius-full);
+  font-size: 9.5px;
+  color: var(--accent, var(--paje-color-text-muted));
+  background-color: color-mix(in srgb, var(--accent, #7F8C8D) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #7F8C8D) 32%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saci-project-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--paje-radius-full);
+  background-color: var(--accent, var(--paje-color-text-muted));
+}
+
+/* No bloco de ícones não há largura para o selo do repositório. */
+.saci-tile .saci-project-git {
+  display: none;
+}
+
+.saci-project-git {
+  padding-left: 5px;
+  border-left: 1px solid color-mix(in srgb, var(--accent, #7F8C8D) 40%, transparent);
+  font-family: var(--paje-font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.4px;
+  opacity: 0.85;
+}
+
+/* --------------------------------- seleção --------------------------------- */
+
+.saci-item.is-selected {
+  background-color: var(--saci-tint);
+  border-color: var(--saci-tint-strong);
+}
+
+.saci-item.is-selected .saci-tile-name,
+.saci-item.is-selected .saci-row-label {
+  color: var(--paje-color-text);
+  font-weight: var(--paje-font-weight-medium);
+}
+
+.saci-pane-body:focus-visible .saci-item.is-selected {
+  box-shadow: inset 0 0 0 1px var(--paje-color-primary);
+}
+
+.saci-item.is-drop-target {
+  background-color: var(--saci-tint-strong);
+  border-color: var(--paje-color-primary);
+  box-shadow: 0 0 0 1px var(--paje-color-primary), var(--paje-shadow-glow);
+}
+
+.saci-pane-body.is-dragging .saci-item.is-selected {
+  opacity: 0.55;
+}
+
+.saci-marquee {
+  position: absolute;
+  z-index: var(--paje-z-surface);
+  border: 1px solid var(--paje-color-primary);
+  background-color: rgba(230, 126, 34, 0.12);
+  border-radius: var(--paje-radius-sm);
+  pointer-events: none;
+}
+
+/* ------------------------------- estado vazio ------------------------------- */
+
+.saci-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--paje-space-3);
+  height: 100%;
+  min-height: 240px;
+  padding: var(--paje-space-8);
+  color: var(--paje-color-text-muted);
+  text-align: center;
+}
+
+.saci-empty paje-icon {
+  opacity: 0.22;
+}
+
+.saci-empty p {
+  font-size: var(--paje-font-size-sm);
+}
+
+.saci-empty-hint {
+  font-size: var(--saci-ui-size-sm);
+  opacity: 0.75;
+}
