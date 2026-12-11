@@ -27,6 +27,9 @@ def music_router(workspace, cache):
     root = Path(workspace).resolve() / "Music"
     cache = Path(cache) / "beethoven"
 
+    from .composicao import creation_router
+    router.include_router(creation_router(root))
+
     def source(path):
         candidate = (root / path).resolve()
         if not candidate.is_relative_to(root) or not candidate.is_file() or candidate.suffix.lower()[1:] not in EXTENSIONS:
@@ -88,6 +91,13 @@ def music_router(workspace, cache):
             except HTTPException:
                 pass
         meta = dict(title=tags.get("title") or file.stem, artist=tags.get("artist",""), album=tags.get("album") or (file.parent.name if file.parent!=root else ""), duration=float(fmt.get("duration") or 0), cover=cover)
+        recipe=file.parent/'criacao.json'
+        if file.name=='faixa.mp3' and recipe.is_file() and not recipe.is_symlink():
+            try:
+                creation=json.loads(recipe.read_text())
+                meta.update(title=creation['titulo'],album='Criações',artist='Beethoven',creation=creation['id'])
+            except (KeyError,ValueError,OSError):
+                pass
         with tempfile.NamedTemporaryFile(dir=directory, mode='w', delete=False) as tmp:
             json.dump(meta,tmp)
         os.replace(tmp.name,result)
