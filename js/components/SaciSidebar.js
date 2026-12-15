@@ -147,7 +147,7 @@ export class SaciSidebar extends PajeElement {
       if(!response.ok)throw Error(data.detail||'Falha ao acessar discos.');
       // Optional read-only inventory gives the exact GPT type when the basic
       // volume service lacks a format detector. It does not grant mount rights.
-      if(Array.isArray(data)){
+      if(Array.isArray(data) && response.headers.get('X-Tribo-Storage-Manager')==='discos'){
         try{
           const r=await fetch('http://127.0.0.1:8000/api/apps/discos/inventory',{credentials:'include',cache:'no-store'});
           if(r.ok){const catalog=await r.json();const byDevice=new Map(catalog.disks.flatMap(d=>d.partitions.map(p=>[p.device,p])));
