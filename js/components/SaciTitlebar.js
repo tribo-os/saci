@@ -29,9 +29,6 @@ export class SaciTitlebar extends PajeElement {
         <div class="saci-tabstrip paje-tab-group" id="saci-tabstrip" role="tablist"></div>
 
         <div class="saci-titlebar-actions paje-tab-group">
-          <button type="button" class="saci-icon-btn" id="btn-theme" title="Alternar tema claro/escuro">
-            <paje-symbol name="theme" size="16"></paje-symbol>
-          </button>
           <button type="button" class="saci-icon-btn" id="btn-shortcuts" title="Atalhos de teclado (F1)">
             <paje-symbol name="keyboard" size="16"></paje-symbol>
           </button>
@@ -106,12 +103,6 @@ export class SaciTitlebar extends PajeElement {
       this.tabs = tabs;
       this.activeTabId = activeId;
       this.renderTabs();
-    });
-
-    this.listen(this.querySelector('#btn-theme'), 'click', () => {
-      const next = saciState.get('theme') === 'dark' ? 'light' : 'dark';
-      if(parent!==window) parent.postMessage({type:'paje:theme-change',theme:next},'http://127.0.0.1:8000');
-      else saciState.set('theme', next);
     });
 
     this.listen(this.querySelector('#btn-shortcuts'), 'click', () => {
