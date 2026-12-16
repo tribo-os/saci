@@ -24,6 +24,17 @@ class SaciTags extends HTMLElement {
     const data=await Promise.all([fs.catalogTags(),fs.collections()]);
     if(id!==this.seq)return;
     [this.tags,this.groups]=data;
+    const order=['Projetos','Áreas','Recursos','Arquivado'];
+    const roots=this.tags.filter(t=>!t.parent);
+    roots.sort((a,b)=>(order.indexOf(a.name)>>>0)-(order.indexOf(b.name)>>>0));
+    const flat=[],stack=roots.reverse().map(t=>[t,0]);
+    while(stack.length){
+      const [tag,depth]=stack.pop();
+      tag.depth=depth;
+      flat.push(tag);
+      for(const child of this.tags.filter(t=>t.parent===tag.name).reverse())stack.push([child,depth+1]);
+    }
+    this.tags=flat;
     const box=document.querySelector('#tag-shortcuts');
     if(!box)return;
     document.querySelector('#manage-tags').onclick=()=>this.open();
@@ -35,7 +46,7 @@ class SaciTags extends HTMLElement {
       b.onclick=()=>this.filter(isGroup?query(item.filters):item.name);
       box.append(b);
     };
-    this.tags.slice(0,5).forEach(t=>add(t,false));
+    this.tags.filter(t=>!t.parent||t.total).slice(0,8).forEach(t=>add(t,false));
     if(this.groups.length)box.insertAdjacentHTML('beforeend','<strong class="saci-section-header">Coleções</strong>');
     this.groups.forEach(g=>add(g,true));
   }
@@ -69,6 +80,12 @@ class SaciTags extends HTMLElement {
     const btn=(id,label)=>'<button data-view="'+id+'" class="'+(id===view?'active':'')+'">'+label+'</button>';
     this.innerHTML='<header><h2>Etiquetas e coleções</h2><button id="back">Voltar aos arquivos</button></header><nav>'+btn('tag','Etiquetas')+btn('collection','Coleções')+(this.entry?btn('apply','Aplicar à seleção'):'')+'</nav><div class="grid"><div><input type="search" placeholder="Buscar etiquetas" aria-label="Buscar etiquetas"><div class="rows"></div></div><form></form></div><p role="alert"></p>';
     const $=s=>this.querySelector(s);
+    if(view!=='apply'){
+      const help=document.createElement('p');
+      help.textContent=group?'Coleções são buscas salvas. O mesmo arquivo pode aparecer em várias delas sem criar cópias.':'Clique com o botão direito em um arquivo ou pasta e escolha Editar tags. Combine Contato e Profissional para usar a coleção Contatos profissionais.';
+      if(!group&&!this.groups.some(g=>g.name==='Contatos profissionais'))help.textContent='Use Editar tags no menu de um arquivo ou pasta. Escolha uma etiqueta para buscar em todo o Workspace.';
+      $('nav').after(help);
+    }
     $('#back').onclick=()=>this.hidden=true;
     this.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>this.render(b.dataset.view));
     const form=$('form'),list=$('.rows');
@@ -78,7 +95,8 @@ class SaciTags extends HTMLElement {
       for(const t of rows){
         const row=document.createElement('div');row.className='row';
         row.dataset.name=t.name.toLocaleLowerCase();
-        const caption=dot(t)+esc(t.name)+(t.parent?' <small>· '+esc(t.parent)+'</small>':'');
+        if(t.depth)row.style.paddingInlineStart=Math.min(4,t.depth)*17+'px';
+        const caption=dot(t)+esc(t.name);
         if(view==='apply'){
           row.innerHTML='<label class="check"><input type="checkbox">'+caption+'</label>';
           const box=row.querySelector('input');box.checked=this.selected.has(t.name);
