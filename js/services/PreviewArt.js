@@ -30,6 +30,8 @@ async function embedded(entry,signal){
 
 const cache=new Map();
 export async function artwork(entry,audio,signal){
+  if(entry.coverFile) return artwork(entry.coverFile,false,signal);
+  if(entry.bundle) entry=entry.bundle.main;
   const key=JSON.stringify([entry.path,entry.mtime,entry.size]);
   if(cache.has(key))return cache.get(key);
   let src=entry.src;
@@ -82,7 +84,8 @@ export function prepareGallery(body,entries){
         const src=await artwork(entry,/\.(mp3|flac|m4a|ogg|wav|opus)$/i.test(entry.name),signal);
         if(!src||signal.aborted||!item.isConnected)continue;
         const img=new Image();img.src=src;img.alt='';img.className='saci-thumb-img';
-        item.querySelector('img')?.replaceWith(img);
+        const thumb=item.querySelector('.saci-tile-thumb');
+        if(thumb) (thumb.querySelector('img,paje-symbol') || thumb.firstElementChild)?.replaceWith(img);
       }catch{/* The MIME icon stays available for unsupported media. */}
       finally{busy--;}
     }
@@ -93,9 +96,9 @@ export function prepareGallery(body,entries){
     }
     process();process();
   },{root:body,rootMargin:'120px'});
-  for(const el of body.querySelectorAll('.saci-item[data-type=file]')){
+  for(const el of body.querySelectorAll('.saci-item[data-index]')){
     const entry=entries[Number(el.dataset.index)];
-    if(entry&&/\.(png|jpe?g|webp|gif|bmp|avif|tiff?|mp3|flac|m4a|ogg|wav|aac|opus|mp4|m4v|mov|webm|avi|mkv|ogv|epub)$/i.test(entry.name))observer.observe(el);
+    if(entry?.bundle || entry&&/\.(png|jpe?g|webp|gif|bmp|avif|tiff?|mp3|flac|m4a|ogg|wav|aac|opus|mp4|m4v|mov|webm|avi|mkv|ogv|epub)$/i.test(entry.name))observer.observe(el);
   }
   return ()=>{controller.abort();observer.disconnect();};
 }

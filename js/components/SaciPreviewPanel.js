@@ -1,3 +1,4 @@
+import {previewItem} from '../services/MediaPackages.js';
 import {artwork} from '../services/PreviewArt.js';
 
 import {documentPreview} from '../services/DocumentPreview.js';
@@ -57,7 +58,7 @@ export class SaciPreviewPanel extends PajeElement {
       return;
     }
 
-    const entry = this.entries[0];
+    const entry = previewItem(this.entries[0]);
     const slides = this.slidesFor(entry);
 
     // Mesmo conjunto de capas: só desliza para a nova e atualiza os textos.
@@ -110,6 +111,21 @@ export class SaciPreviewPanel extends PajeElement {
     }catch(error){if(hero.isConnected)hero.textContent=error.message}
   }
 
+  async addSubtitles(media,folder) {
+    for(const file of await workspaceFS.list(folder.path)){
+      if(!media.isConnected)return;
+      if(file.type!=='file'||!file.name.endsWith('.vtt'))continue;
+      const text=await workspaceFS.read(file.path);
+      if(!text.startsWith('WEBVTT'))continue;
+      const track=document.createElement('track');
+      track.kind='subtitles';
+      track.label=file.name.slice(0,-4);
+      track.srclang=track.label.split('.')[0];
+      track.src='data:text/vtt;charset=utf-8,'+encodeURIComponent(text);
+      media.append(track);
+    }
+  }
+
   async renderPlayer(hero, entry, kind) {
     const controls = document.createElement('section');
     controls.className = 'saci-media-preview';
@@ -117,6 +133,8 @@ export class SaciPreviewPanel extends PajeElement {
     media.controls = true;
     media.preload = 'metadata';
     media.setAttribute('aria-label', entry.name);
+    if (kind==='video' && entry.coverFile) artwork(entry.coverFile,false).then(src=>{if(src)media.poster=src}).catch(()=>{});
+    if (kind==='video' && entry.subtitles) this.addSubtitles(media,entry.subtitles).catch(()=>{});
     if (kind === 'video' && entry.src) media.poster = entry.src;
     if(kind==='audio'){
       const seek=document.createElement('input');
@@ -236,7 +254,7 @@ export class SaciPreviewPanel extends PajeElement {
    * pela família do arquivo, com o ícone ilustrado do Pajé como arte.
    */
   staticHeroMarkup(entry) {
-    if (entry.src) return `<img style="width:100%;max-height:220px;object-fit:contain" src="${escapeHtml(entry.src)}" alt="${escapeHtml(entry.name)}">`;
+    if (entry.src) return `<img style="width:100%;max-height:220px;object-fit:contain" src="${escapeHtml(entry.src)}" alt="${escapeHtml(entry.displayName || entry.name)}">`;
     return `
       <div class="saci-cover is-generated">
         <span class="saci-cover-backdrop is-flat"></span>
@@ -250,7 +268,7 @@ export class SaciPreviewPanel extends PajeElement {
 
   captionMarkup(entry) {
     return `
-      <h4 class="saci-preview-name">${escapeHtml(entry.name)}</h4>
+      <h4 class="saci-preview-name">${escapeHtml(entry.displayName || entry.name)}</h4>
       <span class="saci-preview-kind">${escapeHtml(kindOf(entry))}</span>
       ${entry.starred ? '<span class="saci-preview-star">★ Favorito</span>' : ''}
     `;
@@ -346,7 +364,7 @@ export class SaciPreviewPanel extends PajeElement {
           ${this.entries.slice(0, 12).map(entry => `
             <div class="saci-preview-list-item">
               ${fileIconMarkup(entry, 18)}
-              <span>${escapeHtml(entry.name)}</span>
+              <span>${escapeHtml(entry.displayName || entry.name)}</span>
             </div>
           `).join('')}
           ${this.entries.length > 12 ? `<div class="saci-preview-list-more">+ ${this.entries.length - 12} outros</div>` : ''}

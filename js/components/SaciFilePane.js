@@ -1,3 +1,4 @@
+import {libraryRows,previewItem} from '../services/MediaPackages.js';
 import {prepareGallery} from '../services/PreviewArt.js';
 /**
  * Saci File Manager — <saci-file-pane>
@@ -147,9 +148,11 @@ export class SaciFilePane extends PajeElement {
       return workspaceFS.search(this.searchQuery, this.isVirtual ? '' : this.currentPath);
     }
 
-    return workspaceFS.list(this.currentPath, saciState.listOptions({
+    const path=this.currentPath;
+    const rows=await workspaceFS.list(path, saciState.listOptions({
       showHidden: this.isTrash ? true : saciState.get('showHidden')
     }));
+    return libraryRows(workspaceFS,path,rows,saciState.get("showHidden"));
   }
 
   renderHeader() {
@@ -266,9 +269,9 @@ export class SaciFilePane extends PajeElement {
           <div class="saci-col-item ${isLast ? 'saci-item' : ''} ${entry.path === openPath ? 'is-open' : ''}"
                data-path="${escapeHtml(entry.path)}" data-type="${entry.type}"
                ${isLast ? `data-index="${index}" draggable="true" role="option"` : `data-nav="${escapeHtml(entry.path)}"`}
-               style="--accent: ${accentOf(entry)}" title="${escapeHtml(entry.name)}">
+               style="--accent: ${accentOf(entry)}" title="${escapeHtml(entry.displayName || entry.name)}">
             <span class="saci-col-icon">${this.rowIconMarkup(entry)}</span>
-            <span class="saci-col-name">${escapeHtml(entry.name)}</span>
+            <span class="saci-col-name">${escapeHtml(entry.displayName || entry.name)}</span>
             ${entry.starred ? '<span class="saci-emblem is-star">★</span>' : ''}
             ${this.projectDotMarkup(entry)}
             ${entry.type === 'dir' ? '<paje-symbol name="chevron-right" size="12" class="saci-col-caret"></paje-symbol>' : ''}
@@ -368,17 +371,17 @@ export class SaciFilePane extends PajeElement {
   tileMarkup(entry, index) {
     // Numa pasta de projeto, o tipo diz mais que a contagem de itens.
     const project = this.projectChipMarkup(entry);
-    const meta = project || this.metaFor(entry);
+    const meta = escapeHtml(entry.description || "") || project || this.metaFor(entry);
 
     return `
       <div class="saci-item saci-tile" role="option" draggable="true"
            data-path="${escapeHtml(entry.path)}" data-type="${entry.type}" data-index="${index}"
-           style="--accent: ${accentOf(entry)}" title="${escapeHtml(entry.name)}">
+           style="--accent: ${accentOf(entry)}" title="${escapeHtml(entry.displayName || entry.name)}">
         <div class="saci-tile-thumb saci-family-${familyOf(entry)}">
           ${this.thumbMarkup(entry, Math.round(saciState.get('tileSize') * 0.6))}
           ${this.emblemsMarkup(entry)}
         </div>
-        <div class="saci-tile-name">${escapeHtml(entry.name)}</div>
+        <div class="saci-tile-name">${escapeHtml(entry.displayName || entry.name)}</div>
         <div class="saci-tile-meta">${meta}</div>
       </div>
     `;
@@ -394,7 +397,7 @@ export class SaciFilePane extends PajeElement {
            style="--accent: ${accentOf(entry)}">
         <span class="saci-row-name">
           <span class="saci-row-icon">${this.rowIconMarkup(entry)}</span>
-          <span class="saci-row-label">${escapeHtml(entry.name)}</span>
+          <span class="saci-row-label">${escapeHtml(entry.displayName || entry.name)}</span>
           ${entry.starred ? '<span class="saci-emblem is-star">★</span>' : ''}
           ${this.projectChipMarkup(entry)}
           ${origin}
@@ -451,13 +454,13 @@ export class SaciFilePane extends PajeElement {
       total: this.entries.length,
       entries: this.selectedEntries(),
       // Todas as imagens da listagem alimentam o carrossel de capas.
-      gallery: this.entries.filter(entry => entry.type === 'file' && (isImageLike(entry) || ['mime-audio','mime-ebook'].includes(iconForEntry(entry)) || (entry.src && /\.pdf$/i.test(entry.name))))
+      gallery: this.entries.map(previewItem).filter(entry => entry.type === 'file' && (isImageLike(entry) || ['mime-audio','mime-ebook'].includes(iconForEntry(entry)) || (entry.src && /\.pdf$/i.test(entry.name))))
     });
   }
 
   /** Seleciona um item pelo caminho, trazendo-o para a área visível. */
   selectByPath(path) {
-    const index = this.entries.findIndex(entry => entry.path === path);
+    const index = this.entries.findIndex(entry => entry.path === path || entry.bundle?.main.path === path);
     if (index === -1) return;
 
     this.applySelection(index);
@@ -515,6 +518,7 @@ export class SaciFilePane extends PajeElement {
       SaciContextMenu.open(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2, this.contextItemsFor(entry));
       return;
     }
+    if (entry.bundle && !entry.bundle.tracks) return globalEventBus.emit('saci:open-file',entry.bundle.main);
     if (entry.type === 'dir') {
       globalEventBus.emit('saci:pane-navigate', { paneId: this.paneId, path: entry.path });
     } else {

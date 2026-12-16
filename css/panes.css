@@ -627,3 +627,4 @@ saci-file-pane {
 .saci-showcase .saci-thumb-img{position:absolute;inset:0;max-width:none;max-height:none;border:0}
 .saci-showcase .saci-tile-name,.saci-showcase .saci-tile-meta{padding:0 3px;width:100%;text-align:left;max-width:100%}
 .saci-showcase .saci-tile-name{margin-top:6px;font-weight:600}
+.saci-showcase.Books .saci-tile-thumb .saci-thumb-img { object-fit: contain; }
