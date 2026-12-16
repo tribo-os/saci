@@ -537,6 +537,9 @@ export class SaciFilePane extends PajeElement {
       { label: 'Recortar', icon: 'cut', shortcut: 'Ctrl+X', action: () => globalEventBus.emit('saci:clipboard', { mode: 'cut', paths }) },
       { label: 'Duplicar', icon: 'copy', action: () => globalEventBus.emit('saci:duplicate-items', { paths }) },
       { separator: true },
+      ...(!many && /^(Documents|Downloads|Pictures|Music|Videos|Projects|Models3D|Books|Desktop)(\/|$)/.test(entry.path)
+        ? [{label:'Verificar com ClamAV',icon:'search',action:()=>parent.postMessage({type:'tribo:scan',path:entry.path},
+           location.protocol==='https:'?'https://'+location.hostname+':8445':'http://127.0.0.1:8000')}] : []),
       ...this.archiveItems(entry, selected),
       { label: 'Renomear', icon: 'edit', shortcut: 'F2', disabled: many, action: () => globalEventBus.emit('saci:rename-item', { path: entry.path }) },
       { label: entry.starred ? 'Remover dos favoritos' : 'Adicionar aos favoritos', icon: 'star', action: () => globalEventBus.emit('saci:star-items', { paths }) },
