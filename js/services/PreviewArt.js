@@ -38,12 +38,14 @@ export async function artwork(entry,audio,signal){
     if(url.protocol==='http:')url.port=location.port==='8766'?'8765':'8000';
     url.searchParams.set('path',entry.path);
     const res=await fetch(url,{credentials:'include',signal});
-    if(res.ok&&res.status!==204&&res.headers.get('content-type')?.startsWith('image/')){
+    if(res.ok&&res.status!==204&&/^(image\/jpeg|application\/octet-stream)/i.test(res.headers.get('content-type')||'')){
       const blob=await res.blob();
+      const magic=new Uint8Array(await blob.slice(0,3).arrayBuffer());
+      if(blob.size>2*1024*1024||magic[0]!==255||magic[1]!==216||magic[2]!==255)return;
       src=await new Promise(resolve=>{
         const reader=new FileReader();
         reader.onloadend=()=>resolve(reader.result);
-        reader.readAsDataURL(blob);
+        reader.readAsDataURL(blob.slice(0,blob.size,'image/jpeg'));
       });
     }else if(!src&&res.status!==204){
       src=audio?await embedded(entry,signal):isPhoto(entry)?(await workspaceFS.preview(entry.path)).src:null;
