@@ -613,3 +613,17 @@ saci-file-pane {
   font-size: var(--saci-ui-size-sm);
   opacity: 0.75;
 }
+
+.saci-gallery-title{display:flex;align-items:baseline;gap:14px;padding:24px 24px 0}
+.saci-gallery-title strong{font-size:22px;letter-spacing:-.6px}
+.saci-gallery-title span{color:var(--paje-color-text-muted);font-size:12px}
+.saci-grid.saci-showcase{grid-template-columns:repeat(auto-fill,minmax(min(100%,clamp(148px,calc(var(--tile) * 1.8),275px)),1fr));gap:15px;padding:20px 24px}
+.saci-showcase.Videos{grid-template-columns:repeat(auto-fill,minmax(min(100%,clamp(220px,calc(var(--tile) * 2.5),380px)),1fr))}
+.saci-showcase .saci-tile{padding:6px;align-items:stretch;text-align:left;min-width:0}
+.saci-showcase .saci-tile-thumb{width:100%;height:auto;aspect-ratio:1;background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 24%,var(--saci-sunken)),var(--saci-sunken));overflow:hidden}
+.saci-showcase.Videos .saci-tile-thumb{aspect-ratio:16/9}
+.saci-showcase.Pictures .saci-tile-thumb{aspect-ratio:4/3}
+.saci-showcase.Books .saci-tile-thumb{aspect-ratio:2/3}
+.saci-showcase .saci-thumb-img{position:absolute;inset:0;max-width:none;max-height:none;border:0}
+.saci-showcase .saci-tile-name,.saci-showcase .saci-tile-meta{padding:0 3px;width:100%;text-align:left;max-width:100%}
+.saci-showcase .saci-tile-name{margin-top:6px;font-weight:600}

@@ -1,3 +1,4 @@
+import {prepareGallery} from '../services/PreviewArt.js';
 /**
  * Saci File Manager — <saci-file-pane>
  *
@@ -185,6 +186,7 @@ export class SaciFilePane extends PajeElement {
   /* --------------------------- renderização --------------------------- */
 
   renderEntries() {
+    this.stopGallery?.();
     const body = this.querySelector('#pane-body');
     if (!body) return;
 
@@ -203,6 +205,8 @@ export class SaciFilePane extends PajeElement {
     }
 
     const mode = saciState.get('viewMode');
+    const library=this.currentPath.split('/')[0];
+    const label={Music:'Músicas',Pictures:'Imagens',Videos:'Vídeos',Books:'Livros'}[library];
     if (mode === 'details') {
       body.innerHTML = this.detailsMarkup();
     } else if (mode === 'list' || mode === 'columns') {
@@ -210,10 +214,12 @@ export class SaciFilePane extends PajeElement {
       // favoritos): um resultado plano se lê melhor como lista.
       body.innerHTML = `<div class="saci-list">${this.entries.map((entry, index) => this.rowMarkup(entry, index, false)).join('')}</div>`;
     } else {
-      body.innerHTML = `<div class="saci-grid" style="--tile: ${saciState.get('tileSize')}px">${this.entries.map((entry, index) => this.tileMarkup(entry, index)).join('')}</div>`;
+      const heading=typeof label==='string'?`<div class="saci-gallery-title"><strong>${label}</strong><span>${this.entries.length} itens</span></div>`:'';
+      body.innerHTML = heading+`<div class="saci-grid ${heading?'saci-showcase '+library:''}" style="--tile: ${saciState.get('tileSize')}px">${this.entries.map((entry, index) => this.tileMarkup(entry, index)).join('')}</div>`;
     }
 
     this.syncSelectionClasses();
+    if(typeof label==='string'&&!this.isTrash)this.stopGallery=prepareGallery(body,this.entries);
   }
 
   /* ------------------------- visão em colunas ------------------------- */
@@ -445,7 +451,7 @@ export class SaciFilePane extends PajeElement {
       total: this.entries.length,
       entries: this.selectedEntries(),
       // Todas as imagens da listagem alimentam o carrossel de capas.
-      gallery: this.entries.filter(entry => entry.type === 'file' && (isImageLike(entry) || (entry.src && /\.pdf$/i.test(entry.name))))
+      gallery: this.entries.filter(entry => entry.type === 'file' && (isImageLike(entry) || ['mime-audio','mime-ebook'].includes(iconForEntry(entry)) || (entry.src && /\.pdf$/i.test(entry.name))))
     });
   }
 

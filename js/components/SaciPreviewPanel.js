@@ -1,3 +1,4 @@
+import {artwork} from '../services/PreviewArt.js';
 
 import {documentPreview} from '../services/DocumentPreview.js';
 /**
@@ -40,6 +41,7 @@ export class SaciPreviewPanel extends PajeElement {
     const host = this.querySelector('#saci-preview');
     if (!host) return;
     this.disposeEditor?.();this.disposeEditor=null;
+    this.artRequest?.abort();
     const old=host.querySelector('audio,video');
     if(old){old.pause();old.removeAttribute('src');old.load()}
 
@@ -60,7 +62,13 @@ export class SaciPreviewPanel extends PajeElement {
 
     // Mesmo conjunto de capas: só desliza para a nova e atualiza os textos.
     if (slides.length && this.cover?.isConnected && this.sameSlides(slides)) {
-      this.cover.setData(slides, entry.path, this.paneId);
+      this.cover.setData(this.cover.slides, entry.path, this.paneId);
+      this.fillArt(entry);
+      if(iconForEntry(entry)==='mime-audio'){
+        const hero=this.querySelector('#saci-preview-hero');
+        hero.querySelector('.saci-media-preview')?.remove();
+        this.renderPlayer(hero,entry,'audio');
+      }
       this.querySelector('#saci-preview-caption').innerHTML = this.captionMarkup(entry);
       this.querySelector('#saci-preview-body').innerHTML = this.bodyMarkup(entry);
       return;
@@ -78,13 +86,11 @@ export class SaciPreviewPanel extends PajeElement {
       this.cover=null;
       this.previewText(hero,entry);
     } else if (!entry.path.startsWith('.Trash/') && (icon === 'mime-audio' || icon === 'mime-video')) {
-      this.cover = null;
+      this.cover=null;
+      if(slides.length)this.addCarousel(hero,slides,entry);
       this.renderPlayer(hero, entry, icon === 'mime-video' ? 'video' : 'audio');
     } else if (slides.length) {
-      const cover = document.createElement('saci-cover-flow');
-      hero.appendChild(cover);
-      cover.setData(slides, entry.path, this.paneId);
-      this.cover = cover;
+      this.addCarousel(hero,slides,entry);
     } else {
       this.cover = null;
       hero.insertAdjacentHTML('beforeend', this.staticHeroMarkup(entry));
@@ -112,34 +118,19 @@ export class SaciPreviewPanel extends PajeElement {
     media.preload = 'metadata';
     media.setAttribute('aria-label', entry.name);
     if (kind === 'video' && entry.src) media.poster = entry.src;
-    if (kind === 'audio' && entry.src) {
-      const waveform = document.createElement('div');
-      waveform.className = 'saci-waveform';
-      const art = document.createElement('img');
-      art.src = entry.src;
-      art.alt = '';
-      const seek = document.createElement('input');
-      seek.type = 'range';
-      seek.min = '0';
-      seek.max = '1000';
-      seek.value = '0';
-      seek.disabled = true;
-      seek.setAttribute('aria-label', 'Posição na forma de onda');
-      media.addEventListener('durationchange', () => {
-        seek.disabled = !(Number.isFinite(media.duration) && media.duration > 0);
-      });
-      media.addEventListener('timeupdate', () => {
-        if (!seek.disabled) {
-          seek.value = String(Math.round(1000 * media.currentTime / media.duration));
-          waveform.style.setProperty('--position', (Number(seek.value) / 10) + '%');
-          seek.setAttribute('aria-valuetext', Math.floor(media.currentTime) + ' segundos');
+    if(kind==='audio'){
+      const seek=document.createElement('input');
+      seek.type='range';seek.min='0';seek.max='1000';seek.value='0';seek.disabled=true;
+      seek.setAttribute('aria-label','Posição na faixa');
+      media.ondurationchange=()=>seek.disabled=!(Number.isFinite(media.duration)&&media.duration>0);
+      media.ontimeupdate=()=>{
+        if(!seek.disabled){
+          seek.value=Math.round(media.currentTime/media.duration*1000);
+          seek.setAttribute('aria-valuetext',Math.floor(media.currentTime)+' segundos');
         }
-      });
-      seek.addEventListener('input', () => {
-        if (!seek.disabled) media.currentTime = Number(seek.value) * media.duration / 1000;
-      });
-      waveform.append(art, seek);
-      controls.append(waveform);
+      };
+      seek.oninput=()=>{if(!seek.disabled)media.currentTime=media.duration*Number(seek.value)/1000;};
+      controls.append(seek);
     }
     const stop = document.createElement('button');
     stop.type = 'button';
@@ -155,7 +146,7 @@ export class SaciPreviewPanel extends PajeElement {
     status.setAttribute('role', 'status');
     media.addEventListener('error', () => { status.textContent = 'O navegador não conseguiu reproduzir esta prévia.'; });
     controls.append(media, stop, status);
-    hero.append(controls);
+    hero.insertBefore(controls,hero.querySelector('.saci-preview-caption'));
     if(!entry.path.startsWith('@') && /[.](mp3|mp2|m4a|ogg|oga|wav|flac|opus|aac|webm|mp4|m4v|ogv)$/i.test(entry.name)){
       const module=await import('/paje-ui/js/core/WorkspaceMedia.js').catch(()=>null);
       if(!controls.isConnected)return;
@@ -177,13 +168,50 @@ export class SaciPreviewPanel extends PajeElement {
 
   /** Imagens que compõem o carrossel quando o item selecionado é uma delas. */
   slidesFor(entry) {
-    if (!entry || entry.type !== 'file' || (!isImageLike(entry) && !this.gallery.some(item => item.path === entry.path))) return [];
+    if(entry.type!=='file'||entry.path.startsWith('.Trash/'))return [];
+    const audio=iconForEntry(entry)==='mime-audio';
+    const book=iconForEntry(entry)==='mime-ebook';
+    if(!audio&&!book&&!isImageLike(entry))return [];
+    const rows=this.gallery.filter(x=>audio?iconForEntry(x)==='mime-audio':book?iconForEntry(x)==='mime-ebook':isImageLike(x));
+    return (rows.some(x=>x.path===entry.path)?rows:[entry]).map(x=>({...x,content:'',src:audio?'':x.src}));
+  }
 
-    const gallery = this.gallery.filter(item => item.src || (item.content || '').trim().startsWith('<svg'));
-    if (!gallery.some(item => item.path === entry.path)) {
-      return entry.src || (entry.content || '').trim().startsWith('<svg') ? [entry] : [];
+  addCarousel(hero,slides,entry){
+    this.cover=document.createElement('saci-cover-flow');
+    hero.append(this.cover);
+    this.cover.setData(slides,entry.path,this.paneId);
+    for(const figure of this.cover.querySelectorAll('.saci-cover-slide')){
+      if(!slides[Number(figure.dataset.slide)].src){
+        const symbol=document.createElement('paje-symbol');
+        symbol.setAttribute('name',iconForEntry(entry)==='mime-audio'?'music':'image');
+        symbol.setAttribute('size','64');
+        figure.firstElementChild.append(symbol);
+      }
     }
-    return gallery;
+    this.fillArt(entry);
+  }
+
+  async fillArt(entry){
+    const cover=this.cover;
+    const {signal}=this.artRequest=new AbortController();
+    const audio=iconForEntry(entry)==='mime-audio';
+    for(const offset of [0,-1,1,-2,2]){
+      const i=cover.index+offset;
+      const row=cover.slides[i];
+      if(!row||row.src)continue;
+      try{
+        const src=await artwork(row,audio,signal);
+        if(signal.aborted||!cover.isConnected)return;
+        if(!src)continue;
+        row.src=src;
+        const figure=cover.querySelector('[data-slide="'+i+'"]');
+        if(figure)figure.innerHTML=cover.slideMarkup(row);
+        if(!offset)cover.applyBackdrop();
+      }catch{
+        if(signal.aborted)return;
+        if(!offset&&!audio)cover.querySelector('.saci-cover-counter')?.setAttribute('title','Prévia indisponível');
+      }
+    }
   }
 
   sameSlides(slides) {
