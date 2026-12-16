@@ -236,6 +236,7 @@ export class SaciApp {
       this.pane(paneId)?.selectByPath(path);
     });
     globalEventBus.on('saci:open-entry', (entry) => {
+      if(entry.bundle&&!entry.bundle.tracks)return openFile(entry.bundle.main);
       if (entry.type === 'dir') {
         this.navigate(entry.path);
       } else {
@@ -330,6 +331,11 @@ export class SaciApp {
   /* -------------------------- operações de arquivo -------------------------- */
 
   /** Executa uma operação do WorkspaceFS reportando sucesso ou falha. */
+  async transfer(paths,destination,mode){
+    const sub=x=>Number(/\.(srt|vtt|ass|ssa)$/i.test(x));
+    for(const path of [...paths].sort((a,b)=>sub(a)-sub(b)))await workspaceFS[mode](path,destination);
+  }
+
   async run(operation, { success, error = 'Não foi possível concluir a operação.' } = {}) {
     try {
       const result = await operation();
@@ -338,6 +344,7 @@ export class SaciApp {
       return result;
     } catch (err) {
       PajeToast.show({ type: 'error', title: 'Erro', message: err.message || error });
+      await this.refresh();
       return null;
     }
   }
@@ -471,10 +478,14 @@ export class SaciApp {
       });
     });
 
+    globalEventBus.on('saci:package-files', ({paths,destination})=>this.run(async()=>{
+      const sub=x=>Number(/\.(srt|vtt|ass|ssa)$/i.test(x));
+      for(const path of [...paths].sort((a,b)=>sub(a)-sub(b)))await workspaceFS.packageImport(path,destination,{},true);
+    }));
     globalEventBus.on('saci:move-items', async ({ paths, destination }) => {
       if (!paths?.length) return;
       await this.run(
-        () => Promise.all(paths.map(path => workspaceFS.move(path, destination))),
+        () => this.transfer(paths,destination,'move'),
         { success: { title: 'Itens movidos', message: `Destino: ~/${normalizePath(destination) || ''}` } }
       );
     });
@@ -486,7 +497,7 @@ export class SaciApp {
         if(!ok)return;
       }
       await this.run(
-        () => Promise.all(paths.map(path => workspaceFS.copy(path, destination))),
+        () => this.transfer(paths,destination,'copy'),
         { success: { title: 'Itens copiados', message: `Destino: ~/${normalizePath(destination) || ''}` } }
       );
     });

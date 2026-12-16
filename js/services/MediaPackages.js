@@ -1,5 +1,7 @@
 // Resolve only children returned by Workspace. Manifest strings never become paths.
 const formats = {
+  Models3D: ['modelo.json', /\.(glb|gltf|obj|stl|ply|fbx|dae|3ds|3mf|amf|vtk|xyz|pcd|usdz|gcode|wrl|lwo|md2|vox)$/i, 'Modelo 3D'],
+  Pictures: ['imagem.json', /\.(jpg|jpeg|png|webp|bmp|tiff?|avif|gif)$/i, 'Imagem'],
   Books: ['livro.json', /\.epub$/i, 'Livro'],
   Videos: ['video.json', /\.(webm|mp4|m4v|ogv|mov|mkv|avi)$/i, 'Vídeo'],
   Music: ['album.json', /\.(mp3|flac|m4a|ogg|wav|opus|aac)$/i, 'Álbum']
@@ -9,6 +11,7 @@ const title = value => typeof value === 'string' ? value.trim() : '';
 async function inspect(fs, folder, library, rows) {
   const [manifest, pattern, label] = formats[library];
   const files = rows.filter(x => x.type === 'file');
+  if(['Models3D','Pictures'].includes(library)&&!files.some(x=>x.name===manifest))return;
   const media = files.filter(x => pattern.test(x.name));
   if (!media.length) return;
   const doc = files.find(x => x.name === manifest);
@@ -35,13 +38,13 @@ async function inspect(fs, folder, library, rows) {
   const subtitles = rows.find(x=>x.type==='dir' && x.name==='legendas');
   const description = [label,title(meta.artist || meta.author),tracks && tracks.length+(tracks.length===1?' faixa':' faixas')].filter(Boolean).join(' · ');
   return {...folder,displayName:title(meta.title)||folder.name,description,coverFile:cover,
-    bundle:{main,tracks,subtitles}};
+    bundle:{main,tracks,subtitles,model:library==='Models3D'}};
 }
 
 export function previewItem(item) {
   if (!item.bundle) return item;
   return {...item.bundle.main,displayName:item.displayName,coverFile:item.coverFile,
-    subtitles:item.bundle.subtitles,packagePath:item.path,tags:item.tags,tagStyles:item.tagStyles};
+    model:item.bundle.model,subtitles:item.bundle.subtitles,packagePath:item.path,tags:item.tags,tagStyles:item.tagStyles};
 }
 
 export async function libraryRows(fs,path,rows,raw) {

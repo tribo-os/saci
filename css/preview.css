@@ -594,3 +594,6 @@ saci-cover-flow.is-single .saci-cover-dots {
 .saci-tag-section{margin:var(--paje-space-3) 0}.saci-tag-section header{display:flex;align-items:center;justify-content:space-between;font-size:var(--paje-font-size-xs);color:var(--paje-color-text-muted)}.saci-tag-chips{display:flex;flex-wrap:wrap;gap:var(--paje-space-1)}.saci-tag-chips span{font-size:var(--paje-font-size-xs);padding:3px 7px;border:1px solid var(--paje-color-border);border-radius:var(--paje-radius-full);color:var(--paje-color-text)}
 .saci-media-preview input[type=range]{width:100%;margin:0;accent-color:var(--paje-color-primary);cursor:pointer}
 .saci-preview-hero:has(saci-cover-flow){flex-shrink:0}
+.saci-model-tools {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0}
+.saci-model-tools :is(select,button) {max-width:100%;font:inherit;color:inherit;border:1px solid color-mix(in srgb,currentColor 24%,transparent);background:var(--paje-color-surface);border-radius:var(--paje-radius-md);padding:6px;cursor:pointer}
+.saci-model-tools small {line-height:1.5;opacity:.8}

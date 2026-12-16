@@ -209,7 +209,7 @@ export class SaciFilePane extends PajeElement {
 
     const mode = saciState.get('viewMode');
     const library=this.currentPath.split('/')[0];
-    const label={Music:'Músicas',Pictures:'Imagens',Videos:'Vídeos',Books:'Livros'}[library];
+    const label={Music:'Músicas',Pictures:'Imagens',Models3D:'Modelos 3D',Videos:'Vídeos',Books:'Livros'}[library];
     if (mode === 'details') {
       body.innerHTML = this.detailsMarkup();
     } else if (mode === 'list' || mode === 'columns') {
@@ -454,7 +454,7 @@ export class SaciFilePane extends PajeElement {
       total: this.entries.length,
       entries: this.selectedEntries(),
       // Todas as imagens da listagem alimentam o carrossel de capas.
-      gallery: this.entries.map(previewItem).filter(entry => entry.type === 'file' && (isImageLike(entry) || ['mime-audio','mime-ebook'].includes(iconForEntry(entry)) || (entry.src && /\.pdf$/i.test(entry.name))))
+      gallery: this.entries.map(previewItem).filter(entry => entry.type === 'file' && (entry.model || isImageLike(entry) || ['mime-audio','mime-ebook'].includes(iconForEntry(entry)) || (entry.src && /\.pdf$/i.test(entry.name))))
     });
   }
 
@@ -541,6 +541,8 @@ export class SaciFilePane extends PajeElement {
     }
 
     return [
+      ...(['Music','Books','Videos','Pictures','Models3D'].includes(this.currentPath)&&selected.every(x=>x.type==='file')&&paths.length?
+        [{label:'Organizar em pacote',icon:'package',action:()=>globalEventBus.emit('saci:package-files',{paths,destination:this.currentPath})}]:[]),
       { label: 'Abrir', icon: 'chevron-right', shortcut: 'Enter', action: () => this.open(entry) },
       ...(entry.type === 'dir' ? [{ label: 'Abrir em nova aba', icon: 'plus', action: () => globalEventBus.emit('saci:tab-new', entry.path) }] : []),
       { separator: true },

@@ -42,6 +42,7 @@ export class SaciPreviewPanel extends PajeElement {
     const host = this.querySelector('#saci-preview');
     if (!host) return;
     this.disposeEditor?.();this.disposeEditor=null;
+    this.modelRequest?.abort();
     this.artRequest?.abort();
     const old=host.querySelector('audio,video');
     if(old){old.pause();old.removeAttribute('src');old.load()}
@@ -62,7 +63,7 @@ export class SaciPreviewPanel extends PajeElement {
     const slides = this.slidesFor(entry);
 
     // Mesmo conjunto de capas: só desliza para a nova e atualiza os textos.
-    if (slides.length && this.cover?.isConnected && this.sameSlides(slides)) {
+    if (!entry.model && slides.length && this.cover?.isConnected && this.sameSlides(slides)) {
       this.cover.setData(this.cover.slides, entry.path, this.paneId);
       this.fillArt(entry);
       if(iconForEntry(entry)==='mime-audio'){
@@ -83,7 +84,16 @@ export class SaciPreviewPanel extends PajeElement {
     const hero = this.querySelector('#saci-preview-hero');
 
     const icon = iconForEntry(entry);
-    if(entry.type==='file' && isTextLike(entry) && !entry.path.startsWith('.Trash/')){
+    if(entry.model){
+      this.addCarousel(hero,slides,entry);
+      const panel=document.createElement('section');
+      panel.className='saci-model-tools';
+      hero.append(panel);
+      const slide=this.cover.querySelector('.saci-cover-slide.is-active');
+      const {signal}=this.modelRequest=new AbortController();
+      import('../services/ModelView.js').then(m=>m.mount(entry.path,slide,panel,signal,
+        ()=>globalEventBus.emit('saci:refresh'))).catch(e=>panel.textContent='Prévia 3D indisponível. '+e.message);
+    } else if(entry.type==='file' && isTextLike(entry) && !entry.path.startsWith('.Trash/')){
       this.cover=null;
       this.previewText(hero,entry);
     } else if (!entry.path.startsWith('.Trash/') && (icon === 'mime-audio' || icon === 'mime-video')) {
@@ -114,13 +124,14 @@ export class SaciPreviewPanel extends PajeElement {
   async addSubtitles(media,folder) {
     for(const file of await workspaceFS.list(folder.path)){
       if(!media.isConnected)return;
-      if(file.type!=='file'||!file.name.endsWith('.vtt'))continue;
-      const text=await workspaceFS.read(file.path);
+      if(file.type!=='file'||!/\.(vtt|srt)$/i.test(file.name))continue;
+      let text=await workspaceFS.read(file.path);
+      if(/\.srt$/i.test(file.name))text='WEBVTT\n\n'+text.replace(/(\d\d:\d\d:\d\d),(\d{3})/g,'$1.$2');
       if(!text.startsWith('WEBVTT'))continue;
       const track=document.createElement('track');
       track.kind='subtitles';
       track.label=file.name.slice(0,-4);
-      track.srclang=track.label.split('.')[0];
+      track.srclang=track.label.split('.').pop();
       track.src='data:text/vtt;charset=utf-8,'+encodeURIComponent(text);
       media.append(track);
     }
@@ -189,8 +200,8 @@ export class SaciPreviewPanel extends PajeElement {
     if(entry.type!=='file'||entry.path.startsWith('.Trash/'))return [];
     const audio=iconForEntry(entry)==='mime-audio';
     const book=iconForEntry(entry)==='mime-ebook';
-    if(!audio&&!book&&!isImageLike(entry))return [];
-    const rows=this.gallery.filter(x=>audio?iconForEntry(x)==='mime-audio':book?iconForEntry(x)==='mime-ebook':isImageLike(x));
+    if(!entry.model&&!audio&&!book&&!isImageLike(entry))return [];
+    const rows=this.gallery.filter(x=>entry.model?x.model:audio?iconForEntry(x)==='mime-audio':book?iconForEntry(x)==='mime-ebook':isImageLike(x));
     return (rows.some(x=>x.path===entry.path)?rows:[entry]).map(x=>({...x,content:'',src:audio?'':x.src}));
   }
 
@@ -216,7 +227,7 @@ export class SaciPreviewPanel extends PajeElement {
     for(const offset of [0,-1,1,-2,2]){
       const i=cover.index+offset;
       const row=cover.slides[i];
-      if(!row||row.src)continue;
+      if(!row||row.src||row.model&&!offset)continue;
       try{
         const src=await artwork(row,audio,signal);
         if(signal.aborted||!cover.isConnected)return;

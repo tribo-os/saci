@@ -700,7 +700,7 @@ export function isValidName(name) {
 const api = new URL('/api/apps/service-workspace.files/', location.href);
 api.port = ['8765','8766'].includes(location.port) ? '8765' : '8000';
 
-async function request(route, path = '', operation) {
+export async function request(route, path = '', operation) {
   if (['pastas', 'item', 'conteudo'].includes(route) && path !== TRASH_ROOT &&
       path.split('/').some(part => part.startsWith('.'))) {
     throw Error('Este caminho é reservado aos aplicativos.');
@@ -793,18 +793,33 @@ class PajeWorkspace {
   mkdir(path,name){return this.op('mkdir',path,{name});}
   createFile(path,name,content=''){return this.op('create',path,{name,content});}
   rename(path,name){return this.op('rename',path,{name});}
+  async packageImport(path,destination,result,explicit=false){
+    if(!['Music','Videos','Books','Pictures','Models3D'].includes(destination) ||
+      !explicit&&path.split('/').slice(0,-1).join('/')===destination)return result;
+    const target=destination+'/'+path.split('/').pop();
+    try{
+      const pkg=await request('pacotes','',{path:target});
+      if(pkg.model){
+        const {generate}=await import('./ModelView.js');
+        await generate(pkg.folder+'/'+pkg.file);
+      }
+    }catch(error){
+      throw Error('Arquivo transferido. Organização ou capa pendente em '+destination+': '+error.message);
+    }
+    return result;
+  }
   async copy(path,destination){
-    if(!path.startsWith('@remote/')&&!destination.startsWith('@remote/'))return this.op('copy',path,{destination});
+    if(!path.startsWith('@remote/')&&!destination.startsWith('@remote/'))return this.packageImport(path,destination,await this.op('copy',path,{destination}));
     const job=await request('remotos/transfer','',{source:path,destination});
     for(let i=0;i<310;i++){
       await new Promise(r=>setTimeout(r,2000));
       const status=await request('remotos/transfer/'+job.id);
-      if(status.state==='done')return status;
+      if(status.state==='done')return this.packageImport(path,destination,status);
       if(status.state==='failed')throw Error('Transferência não concluída; verifique o destino.');
     }
     throw Error('A transferência não foi concluída dentro do limite de espera.');
   }
-  move(path,destination){return this.op('move',path,{destination});}
+  async move(path,destination){return this.packageImport(path,destination,await this.op('move',path,{destination}));}
   trash(path){return this.op('trash',path);}
   restore(path){return this.op('restore',path);}
   remove(path){return this.op('remove',path);}

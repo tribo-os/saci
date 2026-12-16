@@ -33,7 +33,8 @@ export class FileClipboard {
       if (entries.some(x => entries.some(y => x !== y && x.path.startsWith(y.path+'/'))))
         throw Error('Selecione a pasta ou seu conteúdo separadamente.')
       if (remote && !await confirm()) return
-      for (const entry of entries) {
+      const sub=x=>Number(/\.(srt|vtt|ass|ssa)$/i.test(x.path));
+      for (const entry of [...entries].sort((a,b)=>sub(a)-sub(b))) {
         if (entry.mode === 'cut') {
           await fs.move(entry.path, destination)
           this.remove([entry])
