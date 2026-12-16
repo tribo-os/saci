@@ -608,7 +608,10 @@ export class SaciFilePane extends PajeElement {
 
     this.listen(this.querySelector('#pane-close'), 'click', () => saciState.set('splitView', false));
 
-    this.listen(body, 'pointerdown', () => this.focusPane());
+    this.listen(body, 'pointerdown', () => {
+      this.marquee = null;
+      this.focusPane();
+    });
     this.listen(body, 'wheel', event => {
       const column = event.target.closest('.saci-column');
       if (!column || event.ctrlKey || event.shiftKey || event.deltaX || !event.deltaY) return;
@@ -621,6 +624,11 @@ export class SaciFilePane extends PajeElement {
     }, { passive: false });
 
     this.listen(body, 'click', (event) => {
+      // O navegador envia um clique ao soltar o laço de seleção.
+      if (this.marquee && event.detail > 0) {
+        this.marquee = null;
+        return;
+      }
       const sortHead = event.target.closest('[data-sort]');
       if (sortHead) {
         saciState.applySort(sortHead.dataset.sort);
@@ -784,6 +792,8 @@ export class SaciFilePane extends PajeElement {
           height: Math.abs(current.y - origin.y)
         };
 
+        if (!this.marquee && Math.max(rect.width, rect.height) < 3) return;
+        this.marquee = rect;
         Object.assign(box.style, {
           left: `${rect.left}px`,
           top: `${rect.top}px`,
@@ -792,17 +802,12 @@ export class SaciFilePane extends PajeElement {
         });
 
         this.selection = new Set(baseline);
-        this.querySelectorAll('.saci-item').forEach(item => {
-          const itemRect = {
-            left: item.offsetLeft,
-            top: item.offsetTop,
-            right: item.offsetLeft + item.offsetWidth,
-            bottom: item.offsetTop + item.offsetHeight
-          };
-          const intersects = itemRect.left < rect.left + rect.width
-            && itemRect.right > rect.left
-            && itemRect.top < rect.top + rect.height
-            && itemRect.bottom > rect.top;
+        const left = bodyRect.left + rect.left - body.scrollLeft;
+        const top = bodyRect.top + rect.top - body.scrollTop;
+        body.querySelectorAll('.saci-item').forEach(item => {
+          const bounds = item.getBoundingClientRect();
+          const intersects = bounds.left < left + rect.width && bounds.right > left
+            && bounds.top < top + rect.height && bounds.bottom > top;
 
           if (intersects) this.selection.add(item.dataset.path);
         });
