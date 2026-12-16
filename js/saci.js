@@ -38,7 +38,7 @@ import './components/SaciTerminal.js';
 import './components/SaciContextMenu.js';
 import { remoteLabel } from './components/SaciRemote.js';
 import { SaciDialog } from './components/SaciDialog.js';
-import { SaciViewer } from './components/SaciViewer.js';
+import {bindAssociations,fileRequest} from './services/Associations.js';
 import './components/SaciShortcuts.js';
 
 /** Rótulos dos locais virtuais exibidos nas abas. */
@@ -210,8 +210,8 @@ export class SaciApp {
 
     const openFile = async entry => {
       try {
-        const preview = await workspaceFS.preview(entry.path);
-        SaciViewer.open({...entry, ...preview});
+        document.querySelector('saci-preview-panel :is(audio,video)')?.pause();
+        await fileRequest(entry.path);
       } catch(error) {
         PajeToast.show({type:'error', title:'Abrir arquivo', message:error.message});
       }
@@ -747,6 +747,7 @@ export class SaciApp {
 
 document.addEventListener('DOMContentLoaded', () => {
   const app=window.saciApp = new SaciApp();
+  bindAssociations(()=>app.refresh());
   const validPath=path=>typeof path==='string' && path.length<=2048 &&
     !path.startsWith('/') && !path.startsWith('@') && !path.includes('\\') &&
     !path.split('/').some(part=>part.startsWith('.') && part!=='.Trash') &&

@@ -1,3 +1,5 @@
+
+import {documentPreview} from '../services/DocumentPreview.js';
 /**
  * Saci File Manager — <saci-preview-panel>
  * Painel de detalhes: capa, metadados e ações do item selecionado.
@@ -37,7 +39,9 @@ export class SaciPreviewPanel extends PajeElement {
   renderContent() {
     const host = this.querySelector('#saci-preview');
     if (!host) return;
-    host.querySelector('audio, video')?.pause();
+    this.disposeEditor?.();this.disposeEditor=null;
+    const old=host.querySelector('audio,video');
+    if(old){old.pause();old.removeAttribute('src');old.load()}
 
     if (!this.entries.length) {
       this.cover = null;
@@ -70,7 +74,10 @@ export class SaciPreviewPanel extends PajeElement {
     const hero = this.querySelector('#saci-preview-hero');
 
     const icon = iconForEntry(entry);
-    if (!entry.path.startsWith('.Trash/') && (icon === 'mime-audio' || icon === 'mime-video')) {
+    if(entry.type==='file' && isTextLike(entry) && !entry.path.startsWith('.Trash/')){
+      this.cover=null;
+      this.previewText(hero,entry);
+    } else if (!entry.path.startsWith('.Trash/') && (icon === 'mime-audio' || icon === 'mime-video')) {
       this.cover = null;
       this.renderPlayer(hero, entry, icon === 'mime-video' ? 'video' : 'audio');
     } else if (slides.length) {
@@ -85,6 +92,16 @@ export class SaciPreviewPanel extends PajeElement {
 
     hero.insertAdjacentHTML('beforeend', `<div class="saci-preview-caption" id="saci-preview-caption">${this.captionMarkup(entry)}</div>`);
     this.querySelector('#saci-preview-body').innerHTML = this.bodyMarkup(entry);
+  }
+
+  async previewText(hero,entry){
+    try{
+      const {content}=await workspaceFS.preview(entry.path);
+      if(!hero.isConnected)return;
+      const dispose=await documentPreview(hero,content||'');
+      if(hero.isConnected)this.disposeEditor=dispose;
+      else dispose?.();
+    }catch(error){if(hero.isConnected)hero.textContent=error.message}
   }
 
   async renderPlayer(hero, entry, kind) {
@@ -139,6 +156,15 @@ export class SaciPreviewPanel extends PajeElement {
     media.addEventListener('error', () => { status.textContent = 'O navegador não conseguiu reproduzir esta prévia.'; });
     controls.append(media, stop, status);
     hero.append(controls);
+    if(!entry.path.startsWith('@') && /[.](mp3|mp2|m4a|ogg|oga|wav|flac|opus|aac|webm|mp4|m4v|ogv)$/i.test(entry.name)){
+      const module=await import('/paje-ui/js/core/WorkspaceMedia.js').catch(()=>null);
+      if(!controls.isConnected)return;
+      if(module){
+        media.crossOrigin='use-credentials';
+        media.src=module.workspaceMedia(entry.path);
+        return;
+      }
+    }
     try {
       const preview = await workspaceFS.preview(entry.path);
       if (!controls.isConnected) return;
@@ -222,7 +248,7 @@ export class SaciPreviewPanel extends PajeElement {
       </div>
 
       ${entry.type==='file'?'<section class="saci-tag-section"><header><strong>Tags</strong><button type="button" class="saci-icon-btn" data-action="tags" title="Editar tags"><paje-symbol name="edit" size="15"></paje-symbol></button></header><div class="saci-tag-chips">'+(entry.tags||[]).map(tag=>'<span>'+escapeHtml(tag)+'</span>').join('')+'</div></section>':''}
-      ${this.contentMarkup(entry)}
+
       ${this.actionsMarkup(false, entry)}
     `;
   }
@@ -300,18 +326,6 @@ export class SaciPreviewPanel extends PajeElement {
 
         ${this.actionsMarkup(true)}
       </div>
-    `;
-  }
-
-  contentMarkup(entry) {
-    if (entry.type === 'dir' || !entry.content || !isTextLike(entry)) return '';
-    const snippet = entry.content.length > 1200 ? `${entry.content.slice(0, 1200)}\n…` : entry.content;
-
-    return `
-      <section class="saci-preview-section">
-        <h5>Conteúdo</h5>
-        <pre class="saci-preview-code">${escapeHtml(snippet)}</pre>
-      </section>
     `;
   }
 

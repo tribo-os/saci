@@ -1,3 +1,4 @@
+import {associatedIcon} from './Associations.js';
 /**
  * Saci File Manager — FileIcons
  * Resolve o ícone Pajé, o rótulo de tipo e a cor de destaque de cada entrada do sistema de arquivos.
@@ -321,9 +322,10 @@ const ICON_ROOT='http://127.0.0.1:8000/app/paje/icons/system';
 const PLACE_NAMES=new Set(Object.values(FOLDER_ICONS).filter(x=>x!=='mime-config').concat(['files']));
 const MIME_NAMES=new Set(Object.values(EXTENSION_MAP).map(x=>x[0]).concat(['mime-unknown']));
 export function fileIconMarkup(entry,size=24){
-  const name=iconForEntry(entry);
+  const custom=entry?.type==='file'&&associatedIcon(extensionOf(entry.name));
+  const name=custom||iconForEntry(entry);
   const category=entry?.type==='dir'?'places':'mimetypes';
-  const candidate=category==='places'?(PLACE_NAMES.has(name)?name:'files'):(MIME_NAMES.has(name)?name:'mime-unknown');
+  const candidate=category==='places'?(PLACE_NAMES.has(name)?name:'files'):(custom||MIME_NAMES.has(name)?name:'mime-unknown');
   const n=Math.min(256,Math.max(12,Number(size)||24));
   return `<img class="saci-system-icon" src="${ICON_ROOT}/${category}/${candidate}.svg" alt="" width="${n}" height="${n}" loading="lazy" decoding="async" style="width:${n}px;height:${n}px;object-fit:contain;flex:none">`;
 }

@@ -163,7 +163,7 @@ def folder_summary(parent_fd, name):
 
 
 MEDIA_CACHE = Path(ACCOUNT.pw_dir)/'.cache/paje/saci-media'
-MEDIA_MIME = {'.mp3':'audio/mpeg','.ogg':'audio/ogg','.opus':'audio/ogg','.flac':'audio/flac',
+MEDIA_MIME = {'.mp2':'audio/mpeg','.oga':'audio/ogg','.m4v':'video/mp4','.ogv':'video/ogg','.mp3':'audio/mpeg','.ogg':'audio/ogg','.opus':'audio/ogg','.flac':'audio/flac',
               '.wav':'audio/wav','.m4a':'audio/mp4','.aac':'audio/aac','.mp4':'video/mp4',
               '.webm':'video/webm','.mov':'video/quicktime','.webp':'image/webp','.bmp':'image/bmp',
               '.avif':'image/avif','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.gif':'image/gif'}
@@ -762,3 +762,23 @@ def demo_media_status():
     state=Path(ACCOUNT.pw_dir)/'.local/state/paje/saci-demo.json'
     try:return json.loads(state.read_text())
     except (OSError,ValueError):return {'imported':0,'conflicts':0}
+
+@router.get('/media')
+def workspace_media(path: str, offset: int=0):
+    names=normal_path(path)
+    if not names or any(name.startswith('.') for name in names):
+        raise HTTPException(403)
+    mime=MEDIA_MIME.get(Path(names[-1]).suffix.lower(),'')
+    if not mime.startswith(('audio/','video/')):
+        raise HTTPException(415)
+    with directory(names[:-1]) as parent:
+        fd=os.open(names[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+        try:
+            info=os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not 0<=offset<info.st_size:
+                raise HTTPException(416)
+            data=os.pread(fd,512*1024,offset)
+            return dict(size=info.st_size,mime=mime,revision=f'{info.st_ino}-{info.st_mtime_ns}',
+                        data=base64.b64encode(data).decode('ascii'))
+        finally:
+            os.close(fd)
