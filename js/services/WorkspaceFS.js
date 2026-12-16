@@ -719,7 +719,7 @@ async function request(route, path = '', operation) {
   }
   let body;
   try {body=await response.json();} catch {throw Error('Resposta incompleta da API do Saci (HTTP '+response.status+').');}
-  if(!response.ok) throw Error(typeof body.detail==='string'?body.detail:'Falha na operação (HTTP '+response.status+').');
+  if(!response.ok) throw Object.assign(Error(typeof body.detail==='string'?body.detail:'Falha na operação (HTTP '+response.status+').'),{status:response.status});
   return body;
 }
 
@@ -745,13 +745,37 @@ class PajeWorkspace {
   async search(query,path) {
     const terms=String(query).trim();
     if(terms.toLowerCase().startsWith('tag:')){
-      const requested=terms.slice(4).split(',').map(x=>x.trim().toLocaleLowerCase()).filter(Boolean);
+      const params=new URLSearchParams();
+      const groups={all_of:[],any_of:[],exclude:[]};
+      for(const part of terms.slice(4).split(',').map(x=>x.trim()).filter(Boolean)){
+        const key=part.startsWith('-')?'exclude':part.startsWith('|')?'any_of':'all_of';
+        groups[key].push(key==='all_of'?part:part.slice(1));
+      }
+      for(const [key,names] of Object.entries(groups))if(names.length)params.set(key,names.join(','));
+      if(!path.startsWith('@')){
+        try{
+          const matches=await request('etiquetas/buscar?'+params);
+          if(matches.length||groups.any_of.length||groups.exclude.length)return matches;
+        }
+        catch(error){if(error.status!==404)throw error;}
+      }
       const rows=await this.list(path);
-      return rows.filter(row=>requested.every(tag=>(row.tags||[]).some(t=>t.toLocaleLowerCase()===tag)));
+      return rows.filter(row=>groups.all_of.every(tag=>(row.tags||[]).some(t=>t.toLocaleLowerCase()===tag.toLocaleLowerCase())));
     }
     return this.list(path,{filter:query});
   }
-  setTags(path,tags){return request('tags','',{path,tags});}
+  collections(){return request('etiquetas/colecoes');}
+  saveCollection(data){return request('etiquetas/colecoes','',data);}
+  removeLabel(kind,name){return request('etiquetas/remover','',{kind,name});}
+  catalogTags(){return request('etiquetas');}
+  defineTag(data){return request('etiquetas/definir','',data);}
+  async setTags(path,tags,paths=[path],mode='replace'){
+    if(!path.startsWith('@')){
+      try{return await request('etiquetas/aplicar','',{paths,tags,mode});}
+      catch(error){if(error.status!==404||paths.length!==1||mode!=='replace')throw error;}
+    }
+    return request('tags','',{path,tags});
+  }
   async recent() {return (await this.list()).sort((a,b)=>b.mtime.localeCompare(a.mtime)).slice(0,20);}
   async starred() {return [];}
   async trashCount() {return (await request('pastas','.Trash')).length;}

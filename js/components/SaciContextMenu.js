@@ -36,6 +36,8 @@ export class SaciContextMenu extends PajeElement {
 
   render() {
     this.className = 'saci-context-menu';
+    this.style.maxHeight='calc(100vh - 16px)';
+    this.style.overflowY='auto';
 
     this.innerHTML = this.items.map((item, index) => {
       if (item.separator) return '<div class="saci-menu-separator"></div>';
@@ -47,7 +49,7 @@ export class SaciContextMenu extends PajeElement {
 
       return `
         <button type="button" class="${classes.join(' ')}" data-index="${index}" ${item.disabled ? 'disabled' : ''}>
-          <span class="saci-menu-icon">${item.icon ? `<paje-symbol name="${item.icon}" size="16"></paje-symbol>` : ''}</span>
+          <span class="saci-menu-icon">${/^#[0-9a-f]{6}$/i.test(item.color)?'<i style="display:inline-block;width:10px;height:10px;border-radius:50%;background:'+item.color+'"></i>':item.icon ? `<paje-symbol name="${item.icon}" size="16"></paje-symbol>` : ''}</span>
           <span class="saci-menu-label">${escapeHtml(item.label || '')}</span>
           ${item.shortcut ? `<kbd class="saci-menu-shortcut">${escapeHtml(item.shortcut)}</kbd>` : ''}
         </button>

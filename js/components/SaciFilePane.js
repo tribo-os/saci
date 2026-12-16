@@ -545,7 +545,7 @@ export class SaciFilePane extends PajeElement {
       ...this.archiveItems(entry, selected),
       { label: 'Renomear', icon: 'edit', shortcut: 'F2', disabled: many, action: () => globalEventBus.emit('saci:rename-item', { path: entry.path }) },
       { label: entry.starred ? 'Remover dos favoritos' : 'Adicionar aos favoritos', icon: 'star', action: () => globalEventBus.emit('saci:star-items', { paths }) },
-      ...(entry.type==='file'&&!many?[{label:'Editar tags',icon:'filter',action:()=>globalEventBus.emit('saci:edit-tags',entry)}]:[]),
+      ...(!entry.path.startsWith('@')||entry.type==='file'&&!many?[{label:many?'Adicionar tags à seleção':'Editar tags',icon:'filter',action:()=>globalEventBus.emit('saci:edit-tags',{...entry,tagPaths:many?paths:[entry.path]})}]:[]),
       { label: 'Copiar caminho', icon: 'share', action: () => globalEventBus.emit('saci:copy-path', { path: entry.path }) },
       { separator: true },
       { label: many ? `Mover ${selected.length} itens para a lixeira` : 'Mover para a lixeira', icon: 'trash', shortcut: 'Delete', danger: true, action: () => globalEventBus.emit('saci:trash-items', { paths }) }

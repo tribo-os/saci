@@ -41,6 +41,7 @@ export class SaciSidebar extends PajeElement {
     this.innerHTML = `
       <nav class="saci-sidebar-inner">
         ${this.sectionMarkup('quick', 'Acesso rápido', QUICK_PLACES)}
+        <section class="saci-sidebar-section"><button class="saci-place" id="manage-tags"><paje-symbol name="filter" size="16"></paje-symbol><strong>Etiquetas</strong></button><div id="tag-shortcuts"></div></section>
         ${this.sectionMarkup('places', 'Locais', USER_PLACES)}
         <label class="saci-place saci-developer-toggle"><span>Modo desenvolvedor</span><input type="checkbox" role="switch" id="saci-developer" aria-label="Modo desenvolvedor"><span class="saci-switch-track" aria-hidden="true"></span></label>
         <button type="button" class="saci-place" id="saci-system" hidden><paje-symbol name="disk" size="17"></paje-symbol><span>/ (somente leitura)</span></button>

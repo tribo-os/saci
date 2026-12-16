@@ -1,0 +1,27 @@
+saci-tags[hidden],saci-tags:not([hidden])~*{display:none!important}
+saci-tags{flex:1;min-width:0;overflow:auto;padding:clamp(14px,3vw,40px);color:var(--paje-color-text);background:var(--paje-color-bg);container-type:inline-size}
+saci-tags :is(button,input,select){font:inherit;color:inherit;background:var(--paje-color-surface);border:1px solid var(--paje-color-border);border-radius:9px;padding:9px 12px;min-width:0}
+saci-tags button{cursor:pointer}
+saci-tags button:hover,saci-tags button.active{border-color:var(--paje-color-primary);background:color-mix(in srgb,var(--paje-color-primary) 12%,transparent)}
+saci-tags .primary{background:var(--paje-color-primary);color:#181410;font-weight:600}
+saci-tags :is(header,nav,.row,.actions){display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+saci-tags header{justify-content:space-between}
+saci-tags h2{font-size:22px;margin:0}
+saci-tags h3{font-size:16px;margin:0 0 14px}
+saci-tags nav{margin:20px 0}
+saci-tags .grid{display:grid;grid-template-columns:minmax(240px,1.2fr) minmax(240px,1fr);gap:20px;align-items:start}
+saci-tags form{background:color-mix(in srgb,var(--paje-color-surface) 55%,transparent);padding:20px;border:1px solid var(--paje-color-border);border-radius:14px}
+saci-tags label{display:grid;gap:6px;margin-bottom:14px}
+saci-tags .row{border-bottom:1px solid var(--paje-color-border-subtle);padding:9px 0}
+saci-tags .row:not(.colors) button{background:transparent;border-color:transparent;padding:6px}
+saci-tags .row:not(.colors) button:first-child{flex:1;text-align:left;overflow-wrap:anywhere}
+saci-tags small,saci-tags p,#tag-shortcuts small{color:var(--paje-color-text-muted)}
+saci-tags input[type=color]{width:100%;height:36px;padding:3px}
+saci-tags .swatch{padding:0;width:23px;height:23px;border-radius:50%;border:2px solid transparent}
+saci-tags .actions{margin-top:18px}
+saci-tags .danger,saci-tags [role=alert]{color:var(--paje-color-danger)}
+saci-tags .check{display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
+saci-tags input[type=checkbox]{accent-color:var(--paje-color-primary)}
+.tag-point{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;flex-shrink:0}
+#tag-shortcuts .saci-place-label{flex:1;overflow:hidden;text-overflow:ellipsis;text-align:left}
+@container(max-width:570px){saci-tags .grid{grid-template-columns:1fr}}

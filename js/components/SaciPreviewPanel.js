@@ -247,7 +247,7 @@ export class SaciPreviewPanel extends PajeElement {
         <code>${escapeHtml(entry.path ? `~/${entry.path}` : '~')}</code>
       </div>
 
-      ${entry.type==='file'?'<section class="saci-tag-section"><header><strong>Tags</strong><button type="button" class="saci-icon-btn" data-action="tags" title="Editar tags"><paje-symbol name="edit" size="15"></paje-symbol></button></header><div class="saci-tag-chips">'+(entry.tags||[]).map(tag=>'<span>'+escapeHtml(tag)+'</span>').join('')+'</div></section>':''}
+      ${entry.path&&(entry.type==='file'||!entry.path.startsWith('@'))?'<section class="saci-tag-section"><header><strong>Tags</strong><button type="button" class="saci-icon-btn" data-action="tags" title="Editar tags"><paje-symbol name="edit" size="15"></paje-symbol></button></header><div class="saci-tag-chips">'+(entry.tags||[]).map(tag=>{const color=entry.tagStyles?.find(t=>t.name===tag)?.color;return '<span>'+(/^#[0-9a-f]{6}$/i.test(color)?'<i style="display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;background:'+color+'"></i>':'')+escapeHtml(tag)+'</span>'}).join('')+'</div></section>':''}
 
       ${this.actionsMarkup(false, entry)}
     `;

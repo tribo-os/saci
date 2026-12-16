@@ -1,3 +1,4 @@
+import './components/SaciTags.js';
 import {FileClipboard} from './services/FileClipboard.js';
 import {showFiles} from './components/FileHistory.js';
 /**
@@ -219,10 +220,13 @@ export class SaciApp {
       }
     };
     globalEventBus.on('saci:edit-tags',async entry=>{
-      const initial=(entry.tags||[]).join(', ');
-      const value=await SaciDialog.prompt({title:'Tags do arquivo',label:'Tags separadas por vírgulas',value:initial,confirmText:'Salvar',icon:'filter'});
+      if(!entry.path.startsWith('@'))return globalEventBus.emit('saci:tags-panel',entry);
+      const paths=entry.tagPaths||[entry.path], bulk=paths.length>1;
+      const initial=bulk?'':(entry.tagStyles?.map(t=>t.name)||entry.tags||[]).join(', ');
+      const value=await SaciDialog.prompt({title:bulk?'Adicionar tags a '+paths.length+' itens':'Tags de '+entry.name,label:'Tags separadas por vírgulas',value:initial,confirmText:'Salvar',icon:'filter'});
       if(value===null)return;
-      try{await workspaceFS.setTags(entry.path,value.split(',').map(x=>x.trim()).filter(Boolean));await this.refresh();}
+      try{await workspaceFS.setTags(entry.path,value.split(',').map(x=>x.trim()).filter(Boolean),paths,bulk?'add':'replace');
+        globalEventBus.emit('tribo:tags-changed',{paths});await this.refresh();}
       catch(error){PajeToast.show({type:'error',title:'Tags',message:error.message});}
     });
     globalEventBus.on('saci:open-file', openFile);

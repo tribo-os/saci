@@ -267,12 +267,7 @@ export class SaciToolbar extends PajeElement {
     emit('#btn-up', 'saci:navigate-up');
     emit('#btn-refresh', 'saci:refresh');
 
-    this.listen(this.querySelector('#btn-tags'),'click',async event=>{
-      const anchor=event.currentTarget;const rect=anchor.getBoundingClientRect();
-      try{const rows=await workspaceFS.list(this.currentPath);const tags=[...new Set(rows.flatMap(r=>r.tags||[]))].sort();
-        SaciContextMenu.open(rect.right-200,rect.bottom+6,[{title:'Filtrar por tag'},...tags.map(tag=>({label:tag,icon:'filter',action:()=>{const input=this.querySelector('#saci-search-input');input.value='tag:'+tag;input.dispatchEvent(new Event('input',{bubbles:true}))}})),{label:'Limpar filtro',icon:'close',action:()=>{const input=this.querySelector('#saci-search-input');input.value='';input.dispatchEvent(new Event('input',{bubbles:true}))}}]);
-      }catch{/* no tags available */}
-    });
+    this.listen(this.querySelector('#btn-tags'),'click',()=>globalEventBus.emit('saci:tags-panel'));
     this.listen(this.querySelector('#btn-new'), 'click', (event) => this.openNewMenu(event.currentTarget));
     this.listen(this.querySelector('#btn-sort'), 'click', (event) => this.openSortMenu(event.currentTarget));
     this.listen(this.querySelector('#btn-more'), 'click', (event) => this.openMoreMenu(event.currentTarget));
