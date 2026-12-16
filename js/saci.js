@@ -1,3 +1,5 @@
+import {FileClipboard} from './services/FileClipboard.js';
+import {showFiles} from './components/FileHistory.js';
 /**
  * Saci File Manager — Módulo principal
  *
@@ -560,9 +562,13 @@ export class SaciApp {
   /* --------------------- área de transferência --------------------- */
 
   bindClipboard() {
-    globalEventBus.on('saci:clipboard', ({ mode, paths }) => {
+    const history = new FileClipboard()
+    const changed = () => saciState.set('clipboard', history.latest)
+    globalEventBus.on('saci:clipboard', ({ mode, paths, folders }) => {
       if (!paths?.length) return;
-      saciState.set('clipboard', { mode, paths });
+      if (history.busy) return
+      history.remember(mode, paths, folders || this.activePane.selectedEntries().filter(x=>x.type==='dir').map(x=>x.path))
+      changed()
       PajeToast.show({
         type: 'info',
         title: mode === 'cut' ? 'Itens recortados' : 'Itens copiados',
@@ -570,26 +576,19 @@ export class SaciApp {
       });
     });
 
-    globalEventBus.on('saci:paste', async () => {
-      const clipboard = saciState.get('clipboard');
-      if (!clipboard) return;
-
-      const destination = this.targetFolder();
-      const operation = clipboard.mode === 'cut' ? 'move' : 'copy';
-      const hybrid=destination.startsWith('@remote/')||clipboard.paths.some(p=>p.startsWith('@remote/'));
-      if(hybrid){
-        if(operation==='move'){PajeToast.show({type:'info',title:'Transferência remota',message:'Use copiar e colar para preservar o arquivo original.'});return}
-        const ok=await SaciDialog.confirm({title:'Transferir arquivos?',message:'Os objetos serão copiados para o armazenamento selecionado. Os originais serão preservados e arquivos existentes não serão substituídos.',icon:'share',confirmText:'Copiar'});
-        if(!ok)return;
-      }
-
-      await this.run(
-        () => Promise.all(clipboard.paths.map(path => workspaceFS[operation](path, destination))),
-        { success: { title: 'Itens colados', message: `${pluralize(clipboard.paths.length, 'item', 'itens')} em ~/${destination || ''}` } }
-      );
-
-      if (clipboard.mode === 'cut') saciState.set('clipboard', null);
-    });
+    const paste = async (entries,destination) => {
+      if(history.busy || !entries?.length || this.currentPath==='.Trash')return
+      const confirm=()=>SaciDialog.confirm({title:'Transferir arquivos?',message:'Copiar para o destino remoto sem substituir arquivos existentes?',icon:'share',confirmText:'Copiar'})
+      const ok=await this.run(()=>history.paste(entries,destination,workspaceFS,confirm,changed))
+      if(ok)PajeToast.show({type:'success',title:'Itens colados',message:pluralize(entries.length,'item','itens')+' em ~/'+destination})
+      else await this.refresh()
+    }
+    globalEventBus.on('saci:paste', destination => paste(history.current,typeof destination==='string'?destination:this.targetFolder()))
+    globalEventBus.on('saci:paste-history', path => {
+      if(history.busy || this.currentPath==='.Trash')return
+      const destination=typeof path==='string'?path:this.targetFolder()
+      showFiles(history,destination,entries=>paste(entries,destination),changed)
+    })
   }
 
   /* ----------------------------- layout ----------------------------- */
@@ -633,7 +632,8 @@ export class SaciApp {
 
   bindShortcuts() {
     window.addEventListener('keydown', (event) => {
-      const target = event.target;
+      if(document.querySelector('.saci-file-history[open]'))return;
+      const target = event.composedPath()[0];
       const typing = target instanceof HTMLElement
         && (target.matches('input, textarea, select') || target.isContentEditable);
 
@@ -709,7 +709,7 @@ export class SaciApp {
       }
       if (ctrl && event.key.toLowerCase() === 'v') {
         event.preventDefault();
-        return globalEventBus.emit('saci:paste');
+        return globalEventBus.emit(event.shiftKey?'saci:paste-history':'saci:paste');
       }
       if (ctrl && event.key.toLowerCase() === 'd') {
         const paths = this.selectionPaths();

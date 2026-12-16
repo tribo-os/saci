@@ -39,6 +39,7 @@ const GROUPS = [
       ['Delete', 'Mover para a lixeira'],
       ['Shift + Delete', 'Excluir definitivamente'],
       ['Ctrl + C / X / V', 'Copiar, recortar e colar'],
+      ['Ctrl + Shift + V', 'Histórico de arquivos e pastas'],
       ['Ctrl + D', 'Duplicar'],
       ['Ctrl + A', 'Selecionar tudo'],
       ['Ctrl + Shift + N', 'Nova pasta']

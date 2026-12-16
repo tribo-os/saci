@@ -520,6 +520,7 @@ export class SaciFilePane extends PajeElement {
     const selected = this.selectedEntries();
     const many = selected.length > 1;
     const paths = selected.map(item => item.path);
+    const folders = selected.filter(x=>x.type==='dir').map(x=>x.path);
 
     if (this.isTrash) {
       return [
@@ -533,8 +534,9 @@ export class SaciFilePane extends PajeElement {
       { label: 'Abrir', icon: 'chevron-right', shortcut: 'Enter', action: () => this.open(entry) },
       ...(entry.type === 'dir' ? [{ label: 'Abrir em nova aba', icon: 'plus', action: () => globalEventBus.emit('saci:tab-new', entry.path) }] : []),
       { separator: true },
-      { label: 'Copiar', icon: 'copy', shortcut: 'Ctrl+C', action: () => globalEventBus.emit('saci:clipboard', { mode: 'copy', paths }) },
-      { label: 'Recortar', icon: 'cut', shortcut: 'Ctrl+X', action: () => globalEventBus.emit('saci:clipboard', { mode: 'cut', paths }) },
+      { label: 'Copiar', icon: 'copy', shortcut: 'Ctrl+C', action: () => globalEventBus.emit('saci:clipboard', { mode: 'copy', paths, folders }) },
+      { label: 'Recortar', icon: 'cut', shortcut: 'Ctrl+X', action: () => globalEventBus.emit('saci:clipboard', { mode: 'cut', paths, folders }) },
+      ...(!many && entry.type==='dir'?this.pasteItems(entry.path):[]),
       { label: 'Duplicar', icon: 'copy', action: () => globalEventBus.emit('saci:duplicate-items', { paths }) },
       { separator: true },
       ...(!many && /^(Documents|Downloads|Pictures|Music|Videos|Projects|Models3D|Books|Desktop)(\/|$)/.test(entry.path)
@@ -572,8 +574,14 @@ export class SaciFilePane extends PajeElement {
     ];
   }
 
+  pasteItems(destination) {
+    return [
+      {label:'Colar',icon:'paste',shortcut:'Ctrl+V',disabled:!saciState.get('clipboard'),action:()=>globalEventBus.emit('saci:paste',destination)},
+      {label:'Histórico de colagem…',icon:'copy',shortcut:'Ctrl+Shift+V',action:()=>globalEventBus.emit('saci:paste-history',destination)}
+    ]
+  }
+
   contextItemsForBackground() {
-    const clipboard = saciState.get('clipboard');
 
     if (this.isTrash) {
       return [
@@ -585,7 +593,7 @@ export class SaciFilePane extends PajeElement {
       { label: 'Nova pasta', icon: 'folder', shortcut: 'Ctrl+Shift+N', action: () => globalEventBus.emit('saci:create-folder') },
       { label: 'Novo arquivo de texto', icon: 'document', action: () => globalEventBus.emit('saci:create-file') },
       { separator: true },
-      { label: 'Colar', icon: 'paste', shortcut: 'Ctrl+V', disabled: !clipboard, action: () => globalEventBus.emit('saci:paste') },
+      ...this.pasteItems(),
       { label: 'Selecionar tudo', icon: 'filter', shortcut: 'Ctrl+A', action: () => this.selectAll() },
       { separator: true },
       { label: 'Recarregar', icon: 'refresh', shortcut: 'F5', action: () => globalEventBus.emit('saci:refresh') },
