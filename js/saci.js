@@ -22,10 +22,14 @@ window.addEventListener('message',e=>{
 if(parent!==window) parent.postMessage({type:'paje:theme-request'},'http://127.0.0.1:8000');
 let lastDockRequest;
 window.addEventListener('message',e=>{
+ if(e.source===parent&&e.data?.type==='saci:refresh'){globalEventBus.emit('saci:refresh');return;}
  if(e.source!==parent||e.origin!=='http://127.0.0.1:8000'||e.data?.type!=='paje:open-library'||!['Downloads','.Trash'].includes(e.data.path))return;
  if(e.data.request&&e.data.request===lastDockRequest)return;lastDockRequest=e.data.request;
  globalEventBus.emit('saci:navigate',e.data.path);
  if(e.data.path==='Downloads'&&typeof e.data.entry==='string'&&e.data.entry.startsWith('Downloads/')&&!e.data.entry.slice(10).includes('/'))workspaceFS.stat(e.data.entry).then(item=>globalEventBus.emit('saci:open-file',item)).catch(()=>{});
+});
+globalEventBus.on('saci:fs-changed',()=>{
+ if(parent!==window) parent.postMessage({type:'paje:trash-changed'},'*');
 });
 import { workspaceFS, normalizePath, parentOf, basenameOf } from './services/WorkspaceFS.js';
 import { pluralize } from './services/Formatters.js';
