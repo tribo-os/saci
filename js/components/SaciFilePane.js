@@ -728,11 +728,13 @@ export class SaciFilePane extends PajeElement {
       event.dataTransfer.setData('application/x-saci-items', JSON.stringify(paths));
       event.dataTransfer.setData('text/plain', paths.map(path => workspaceFS.absolute(path)).join('\n'));
       body.classList.add('is-dragging');
+      if (parent !== window) parent.postMessage({ type: 'paje:drag-start', paths }, '*');
     });
 
     this.listen(body, 'dragend', () => {
       body.classList.remove('is-dragging');
       this.querySelectorAll('.is-drop-target').forEach(el => el.classList.remove('is-drop-target'));
+      if (parent !== window) parent.postMessage({ type: 'paje:drag-end' }, '*');
     });
 
     this.listen(body, 'dragover', (event) => {

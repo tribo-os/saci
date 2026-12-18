@@ -23,6 +23,7 @@ if(parent!==window) parent.postMessage({type:'paje:theme-request'},'http://127.0
 let lastDockRequest;
 window.addEventListener('message',e=>{
  if(e.source===parent&&e.data?.type==='saci:refresh'){globalEventBus.emit('saci:refresh');return;}
+ if(e.source===parent&&e.data?.type==='saci:trash-items'&&Array.isArray(e.data.paths)&&e.data.paths.length){globalEventBus.emit('saci:trash-items',{paths:e.data.paths});return;}
  if(e.source!==parent||e.origin!=='http://127.0.0.1:8000'||e.data?.type!=='paje:open-library'||!['Downloads','.Trash'].includes(e.data.path))return;
  if(e.data.request&&e.data.request===lastDockRequest)return;lastDockRequest=e.data.request;
  globalEventBus.emit('saci:navigate',e.data.path);
