@@ -7,7 +7,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Response
-from servidor import arquivos as fs
+from servidor import arquivos as fs, epub
 
 router=APIRouter(tags=['Workspace · Galeria'])
 images={'.jpg','.jpeg','.png','.webp','.gif','.bmp','.avif','.tiff','.tif'}
@@ -22,20 +22,12 @@ def cover(book):
             raise ValueError()
         # Prefer the OPF cover even when an illustration comes first in the ZIP.
         from xml.etree import ElementTree as ET
-        from urllib.parse import unquote
-        import posixpath
         try:
-            def xml(name):
-                if z.getinfo(name).file_size>1024*1024:raise ValueError()
-                data=z.read(name)
-                if b'<!ENTITY' in data.upper():raise ValueError()
-                return ET.fromstring(data)
-            opf=xml('META-INF/container.xml').find('.//{*}rootfile').attrib['full-path']
-            package=xml(opf)
+            opf,package=epub.package(z)
             key=next((m.get('content') for m in package.iterfind('.//{*}meta') if m.get('name')=='cover'),None)
             for item in package.iterfind('.//{*}item'):
                 if 'cover-image' in item.get('properties','').split() or (key and item.get('id')==key):
-                    path=posixpath.normpath(posixpath.join(posixpath.dirname(opf),unquote(item.attrib['href'])))
+                    path=epub.member_path(opf,item.attrib['href'])
                     if z.getinfo(path) in files:return io.BytesIO(z.read(path))
         except (KeyError,ValueError,AttributeError,ET.ParseError):
             pass

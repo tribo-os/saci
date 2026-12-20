@@ -14,7 +14,7 @@ import { globalEventBus } from '../../../../paje-ui/js/core/EventBus.js';
 import { SaciContextMenu } from './SaciContextMenu.js';
 import { saciState } from '../services/SaciState.js';
 import { workspaceFS, normalizePath, parentOf } from '../services/WorkspaceFS.js';
-import { GUTENBERG_PATH, gutenbergBooks, downloadGutenbergBook } from '../services/BookCatalog.js';
+import { GUTENBERG_PATH, gutenbergBooks, gutenbergCover, downloadGutenbergBook } from '../services/BookCatalog.js';
 import { fileIconMarkup, iconForEntry, symbolOf, kindOf, accentOf, isImageLike, familyOf } from '../services/FileIcons.js';
 import { detectProject } from '../services/ProjectTypes.js';
 import { formatBytes, formatDate, pluralize, escapeHtml } from '../services/Formatters.js';
@@ -35,6 +35,7 @@ export class SaciFilePane extends PajeElement {
     this.searchQuery = '';
     this.catalogPage = 1;
     this.catalogDownloaded = false;
+    this.catalogMode = 'auto';
     this.loadSequence = 0;
     /** @type {Array<object>} Entradas atualmente exibidas, na ordem da tela. */
     this.entries = [];
@@ -116,6 +117,8 @@ export class SaciFilePane extends PajeElement {
     const body = this.querySelector('#pane-body');
     if (!body) return;
     const sequence = ++this.loadSequence;
+    this.catalogRequest?.abort();
+    this.stopBookCovers?.();
     const catalog = this.querySelector('.saci-book-catalog');
     const remote = this.searchProvider === 'gutenberg';
     body.hidden = remote;
@@ -163,9 +166,16 @@ export class SaciFilePane extends PajeElement {
   async loadBookCatalog(catalog, sequence) {
     const query = this.searchQuery;
     const downloaded = this.catalogDownloaded;
+    this.catalogRequest = new AbortController();
+    const { signal } = this.catalogRequest;
     catalog.innerHTML = `
       <div class="saci-catalog-header">
         <h2 tabindex="-1">Projeto Gutenberg</h2>
+        <select class="saci-book-mode" aria-label="Pesquisar por" title="Pesquisar por" ${downloaded ? 'hidden' : ''}>
+          <option value="auto">Busca automática</option>
+          <option value="title">Título ou autor</option>
+          <option value="topic">Assunto</option>
+        </select>
         <div class="saci-segmented" role="group" aria-label="Exibir livros">
           <button type="button" class="saci-segment${downloaded ? '' : ' is-active'}" aria-pressed="${!downloaded}">Acervo</button>
           <button type="button" class="saci-segment${downloaded ? ' is-active' : ''}" aria-pressed="${downloaded}">Baixados</button>
@@ -174,8 +184,18 @@ export class SaciFilePane extends PajeElement {
       <div class="saci-catalog-results" aria-busy="true">
         <p class="saci-catalog-status" role="status">Carregando livros…</p>
       </div>
+      <nav class="saci-book-pages" aria-label="Páginas de livros" hidden></nav>
     `;
+    const mode = catalog.querySelector('.saci-book-mode');
+    mode.value = this.catalogMode;
+    mode.onchange = () => {
+      this.catalogMode = mode.value;
+      this.catalogPage = 1;
+      this.reload();
+      catalog.querySelector('.saci-book-mode')?.focus();
+    };
     const results = catalog.querySelector('.saci-catalog-results');
+    const pagination = catalog.querySelector('.saci-book-pages');
     catalog.querySelectorAll('.saci-segment').forEach((button, index) => {
       button.onclick = () => {
         const next = index === 1;
@@ -187,14 +207,19 @@ export class SaciFilePane extends PajeElement {
       };
     });
     try {
-      const { books, hasNext, page, lastPage, source, offline } = await gutenbergBooks(query, this.catalogPage, downloaded);
+      const { books, hasNext, page, lastPage, source, offline, total, byTopic } =
+        await gutenbergBooks(query, this.catalogPage, downloaded, this.catalogMode, signal);
       if (sequence !== this.loadSequence) return;
       this.catalogPage = page;
-      const status = source === 'starter' ? 'Seleção inicial'
-        : source === 'local' ? 'Resultados no acervo local' : '';
+      const status = {
+        starter: 'Seleção inicial',
+        local: 'Resultados no acervo local',
+        online: byTopic ? 'Resultados por assunto' : 'Resultados por título ou autor',
+        downloaded: 'Baixados'
+      }[source];
       const languages = { pt: 'Português', en: 'Inglês', fr: 'Francês', es: 'Espanhol', de: 'Alemão', it: 'Italiano' };
       results.innerHTML = `
-        ${status ? `<p class="saci-catalog-status" role="status">${status}</p>` : ''}
+        <p class="saci-catalog-status" role="status">${status} · ${pluralize(total, 'livro', 'livros')}</p>
         ${offline ? '<p class="saci-catalog-status" role="status">Busca online indisponível no momento.</p>' : ''}
         ${!books.length ? `<p class="saci-catalog-status" role="status">${downloaded && !query
           ? 'Seus EPUBs baixados aparecem aqui.' : 'Nenhum livro encontrado.'}</p>` : ''}
@@ -203,7 +228,9 @@ export class SaciFilePane extends PajeElement {
             const details = [book.subject, languages[book.language] || book.language].filter(Boolean).join(' · ');
             return `
               <article class="saci-book-card">
-                <paje-symbol name="document" size="20" aria-hidden="true"></paje-symbol>
+                <div class="saci-book-cover" data-cover-index="${index}">
+                  <paje-symbol name="document" size="32" aria-hidden="true"></paje-symbol>
+                </div>
                 <strong>${escapeHtml(book.title)}</strong>
                 ${book.author ? `<span>${escapeHtml(book.author)}</span>` : ''}
                 ${details ? `<span>${escapeHtml(details)}</span>` : ''}
@@ -212,22 +239,30 @@ export class SaciFilePane extends PajeElement {
               </article>`;
           }).join('')}
         </div>
-        ${page > 1 || hasNext ? `<nav class="saci-book-pages" aria-label="Páginas de livros">
-          <button type="button" class="saci-pill-btn" data-book-page="-1" ${page === 1 ? 'disabled' : ''}>Anterior</button>
-          <span aria-live="polite">Página ${page}${lastPage ? ' de ' + lastPage : ''}</span>
-          <button type="button" class="saci-pill-btn" data-book-page="1" ${hasNext ? '' : 'disabled'}>Próxima</button>
-        </nav>` : ''}
       `;
+      pagination.hidden = page === 1 && !hasNext;
+      pagination.innerHTML = `
+        <button type="button" class="saci-pill-btn" data-book-page="-1" ${page === 1 ? 'disabled' : ''}>
+          <paje-symbol name="back" size="16" aria-hidden="true"></paje-symbol> Anterior
+        </button>
+        <span aria-live="polite">Página ${page}${lastPage ? ' de ' + lastPage : ''}</span>
+        <button type="button" class="saci-pill-btn" data-book-page="1" ${hasNext ? '' : 'disabled'}>
+          Próxima <paje-symbol name="forward" size="16" aria-hidden="true"></paje-symbol>
+        </button>
+      `;
+      this.stopBookCovers = this.observeBookCovers(results, books, signal);
       results.querySelectorAll('[data-book-index]').forEach(button => {
         button.onclick = () => this.bookAction(books[Number(button.dataset.bookIndex)], button);
       });
-      results.querySelectorAll('[data-book-page]').forEach(button => {
+      pagination.querySelectorAll('[data-book-page]').forEach(button => {
         button.onclick = async () => {
           this.catalogPage = page + Number(button.dataset.bookPage);
           await this.reload();
           if (sequence + 1 !== this.loadSequence) return;
-          catalog.scrollTop = 0;
-          catalog.querySelector('h2').focus({ preventScroll: true });
+          const footer = catalog.querySelector('.saci-book-pages');
+          const next = footer.querySelector(`[data-book-page="${button.dataset.bookPage}"]:enabled`)
+            || footer.querySelector('button:enabled');
+          (next || catalog.querySelector('h2')).focus({ preventScroll: true });
         };
       });
     } catch (error) {
@@ -240,10 +275,46 @@ export class SaciFilePane extends PajeElement {
     }
   }
 
+  observeBookCovers(results, books, signal) {
+    const queue = [];
+    let loading = false;
+    async function loadVisible() {
+      if (loading) return;
+      loading = true;
+      try {
+        while (!signal.aborted && queue.length) {
+          const target = queue.shift();
+          try {
+            const book = books[Number(target.dataset.coverIndex)];
+            const src = await gutenbergCover(book, signal);
+            if (!src || signal.aborted || !target.isConnected) continue;
+            const cover = new Image();
+            cover.alt = '';
+            cover.src = src;
+            await cover.decode();
+            if (!signal.aborted) target.replaceChildren(cover);
+          } catch { /* Keep the placeholder when cover art is unavailable. */ }
+        }
+      } finally {
+        loading = false;
+      }
+    }
+    const observer = new IntersectionObserver(records => {
+      for (const record of records) {
+        if (!record.isIntersecting) continue;
+        observer.unobserve(record.target);
+        queue.push(record.target);
+      }
+      loadVisible();
+    }, { root: results, rootMargin: '80px' });
+    results.querySelectorAll('[data-cover-index]').forEach(cover => observer.observe(cover));
+    return () => observer.disconnect();
+  }
+
   async bookAction(book, button) {
     this.focusPane();
     if (book.path) {
-      globalEventBus.emit('saci:open-file', { path: book.path });
+      globalEventBus.emit('saci:open-file', { path: book.path, name: book.title });
       return;
     }
 
@@ -255,6 +326,16 @@ export class SaciFilePane extends PajeElement {
       const { path } = await downloadGutenbergBook(book);
       book.path = path;
       button.textContent = 'Abrir livro';
+      if (button.isConnected) {
+        const target = button.parentElement.querySelector('.saci-book-cover');
+        const src = await gutenbergCover(book, this.catalogRequest.signal).catch(() => '');
+        if (src && target.isConnected) {
+          const cover = new Image();
+          cover.alt = '';
+          cover.src = src;
+          target.replaceChildren(cover);
+        }
+      }
     } catch (error) {
       button.textContent = 'Baixar EPUB';
       errorMessage.textContent = error.message;

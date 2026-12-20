@@ -53,14 +53,15 @@ export async function libraryRows(fs,path,rows,raw) {
     try { return (await inspect(fs,{path},'Music',rows))?.bundle.tracks || rows; }
     catch { return rows; }
   }
-  if (!Object.hasOwn(formats,path)) return rows;
+  const library = path === 'Books/Gutenberg' ? 'Books' : path;
+  if (!Object.hasOwn(formats,library)) return rows;
   const result = rows.slice();
   const pending = rows.entries();
   async function worker() {
     for (const [index,folder] of pending) {
       if (folder.type !== 'dir') continue;
       try {
-        result[index] = await inspect(fs,folder,path,await fs.list(folder.path)) || folder;
+        result[index] = await inspect(fs,folder,library,await fs.list(folder.path)) || folder;
       } catch { /* Unreadable or malformed packages remain ordinary folders. */ }
     }
   }

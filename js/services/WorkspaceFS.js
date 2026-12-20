@@ -700,14 +700,14 @@ export function isValidName(name) {
 const api = new URL('/api/apps/service-workspace.files/', location.href);
 api.port = ['8765','8766'].includes(location.port) ? '8765' : '8000';
 
-export async function request(route, path = '', operation) {
+export async function request(route, path = '', operation, signal) {
   if (['pastas', 'item', 'conteudo'].includes(route) && path !== TRASH_ROOT &&
       path.split('/').some(part => part.startsWith('.'))) {
     throw Error('Este caminho é reservado aos aplicativos.');
   }
   const url = new URL(route, api);
   if(path) url.searchParams.set('path', path);
-  const options = {cache:'no-store'};
+  const options = {cache:'no-store',signal};
   if(operation){
     options.method='POST';
     options.headers={'Content-Type':'application/json'};

@@ -1,10 +1,13 @@
 """Search Gutenberg metadata and save selected EPUBs in the user's library."""
 
+from base64 import b64encode
+from functools import lru_cache
 from io import BytesIO
 import json
 import os
 import re
 import stat
+from typing import Literal
 from unicodedata import normalize
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -18,6 +21,15 @@ from pydantic import BaseModel, Field
 LIBRARY = ('Books', 'Gutenberg')
 MAX_EPUB = 32 * 1024 * 1024
 PAGE_SIZE = 6
+COVER_SIZE = 512 * 1024
+
+TOPIC_NAMES = {
+    'math': 'mathematics', 'maths': 'mathematics', 'matematica': 'mathematics', 'mathematics': 'mathematics',
+    'fisica': 'physics', 'physics': 'physics', 'quimica': 'chemistry', 'chemistry': 'chemistry',
+    'calculo': 'calculus', 'calculus': 'calculus', 'geometria': 'geometry', 'geometry': 'geometry',
+    'educacao fisica': 'physical education', 'physical education': 'physical education',
+}
+
 
 # Gutenberg edition IDs, display titles, authors, subjects and edition languages.
 STARTER_BOOKS = (
@@ -44,6 +56,9 @@ def search_words(value):
 def matches_query(book, query):
     terms = search_words(query)
     content = ' '.join(search_words(' '.join(book.get(key, '') for key in ('title', 'author', 'subject', 'keywords'))))
+    subject = TOPIC_NAMES.get(' '.join(terms))
+    if subject and any(alias in content for alias, topic in TOPIC_NAMES.items() if topic == subject):
+        return True
     return all(term in content for term in terms)
 
 
@@ -52,7 +67,7 @@ def local_page(books, page, *, source, offline=False):
     page = min(page, last)
     start = (page - 1) * PAGE_SIZE
     return dict(books=books[start:start + PAGE_SIZE], page=page, lastPage=last,
-                hasNext=page < last, source=source, offline=offline)
+                hasNext=page < last, source=source, offline=offline, total=len(books))
 
 
 
@@ -120,11 +135,47 @@ def write_once(fd, name, data):
             pass
 
 
+def read_regular(fd, name):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    stream = os.fdopen(os.open(name, flags, dir_fd=fd), 'rb')
+    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        stream.close()
+        raise OSError('Arquivo inválido.')
+    return stream
+
+
 def has_epub(fd):
     try:
         return stat.S_ISREG(os.stat('livro.epub', dir_fd=fd, follow_symlinks=False).st_mode)
     except FileNotFoundError:
         return False
+
+
+def local_cover(fd):
+    from servidor.miniaturas import render
+    try:
+        with read_regular(fd, 'capa.jpg') as stream:
+            data = stream.read(COVER_SIZE + 1)
+        if data.startswith(b'\xff\xd8\xff') and len(data) <= COVER_SIZE:
+            return data
+    except OSError:
+        pass
+    try:
+        with read_regular(fd, 'livro.epub') as stream:
+            data = render(stream, '.epub')
+        if len(data) <= COVER_SIZE:
+            write_once(fd, 'capa.jpg', data)
+            return data
+    except (OSError, ValueError, BadZipFile, ImportError, RuntimeError, NotImplementedError):
+        pass
+    return b''
+
+
+@lru_cache(maxsize=96)
+def remote_cover(book_id):
+    from servidor.miniaturas import render
+    url = f'https://www.gutenberg.org/cache/epub/{book_id}/pg{book_id}.cover.medium.jpg'
+    return render(BytesIO(fetch(url, COVER_SIZE, timeout=2)), '.jpg')
 
 
 def router_for(directory):
@@ -150,8 +201,7 @@ def router_for(directory):
                         continue
                     title, author = f'Livro {book_id}', ''
                     try:
-                        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                        with os.fdopen(os.open('livro.json', flags, dir_fd=fd), 'rb') as stream:
+                        with read_regular(fd, 'livro.json') as stream:
                             metadata = json.loads(stream.read(8192))
                         title = str(metadata.get('title', title))[:500]
                         author = str(metadata.get('author', ''))[:500]
@@ -164,7 +214,8 @@ def router_for(directory):
         return books
 
     @router.get('/livros/gutenberg')
-    def search(q: str = Query('', max_length=200), page: int = Query(1, ge=1), downloaded: bool = False):
+    def search(q: str = Query('', max_length=200), page: int = Query(1, ge=1), downloaded: bool = False,
+               mode: Literal['auto', 'title', 'topic'] = 'auto'):
         saved = saved_books()
         starter = {
             book_id: dict(id=book_id, title=title, author=author, subject=subject, language=language, keywords=keywords,
@@ -181,9 +232,15 @@ def router_for(directory):
 
         local_books = {**saved, **starter}
         local_matches = [book for book in local_books.values() if matches_query(book, q)]
-        params = urlencode(dict(search=q.strip(), page=page, copyright='false', mime_type='application/epub+zip'))
+        subject = TOPIC_NAMES.get(' '.join(search_words(q)))
+        by_topic = mode == 'topic' or (mode == 'auto' and subject is not None)
+        params = dict(page=page, copyright='false', mime_type='application/epub+zip')
+        if by_topic:
+            params['topic'] = subject or q.strip()
+        else:
+            params['search'] = q.strip()
         try:
-            data = json.loads(fetch('https://gutendex.com/books/?' + params, 2 * 1024 * 1024, timeout=5))
+            data = json.loads(fetch('https://gutendex.com/books/?' + urlencode(params), 2 * 1024 * 1024, timeout=5))
             books = []
             for item in data['results']:
                 book_id = int(item['id'])
@@ -192,13 +249,36 @@ def router_for(directory):
                              language=(item.get('languages') or [''])[0], path=saved.get(book_id, {}).get('path')))
             if not books and local_matches:
                 return local_page(local_matches, page, source='local')
-            return dict(books=books, page=page, hasNext=bool(data['next']), source='online')
+            return dict(books=books, page=page, hasNext=bool(data['next']), total=data['count'],
+                        source='online', byTopic=by_topic)
         except (OSError, ValueError, KeyError, TypeError) as error:
             if isinstance(error, HTTPError):
                 error.close()
             if local_matches:
                 return local_page(local_matches, page, source='local', offline=True)
             return local_page(list(starter.values()), page, source='starter', offline=True)
+
+    @router.get('/livros/gutenberg/{book_id}/capa')
+    def cover(book_id: int, local_only: bool = False):
+        if not 0 < book_id <= 99999999:
+            raise HTTPException(400, 'Edição inválida.')
+        try:
+            with book_folder(book_id) as fd:
+                if has_epub(fd):
+                    data = local_cover(fd)
+                    return {'jpeg': b64encode(data).decode()}
+        except HTTPException as error:
+            if error.status_code not in (403, 404, 409):
+                raise
+        if local_only:
+            return {'jpeg': ''}
+        try:
+            data = remote_cover(book_id)
+            return {'jpeg': b64encode(data).decode() if len(data) <= COVER_SIZE else ''}
+        except (HTTPException, OSError, ValueError, ImportError, RuntimeError) as error:
+            if isinstance(error, HTTPError):
+                error.close()
+            return {'jpeg': ''}
 
     @router.post('/livros/gutenberg')
     def download(book: Book):
@@ -213,6 +293,7 @@ def router_for(directory):
 
         with book_folder(book.id) as fd:
             if has_epub(fd):
+                local_cover(fd)
                 return dict(path=book_path(book.id))
         data = fetch_epub(book.id)
         metadata = dict(title=book.title, author=book.author, file='livro.epub')
@@ -221,6 +302,7 @@ def router_for(directory):
             write_once(fd, 'livro.epub', data)
             if not has_epub(fd):
                 raise HTTPException(409, 'Já existe um item com esse nome na biblioteca.')
+            local_cover(fd)
         return dict(path=book_path(book.id))
 
     return router
