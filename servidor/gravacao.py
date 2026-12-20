@@ -1,4 +1,5 @@
 """Grava o retângulo escolhido no quiosque e publica um pacote de vídeo no Workspace."""
+from base64 import b64encode
 from contextlib import contextmanager
 from datetime import datetime
 import json
@@ -22,19 +23,31 @@ active = None
 last = {'state': 'idle'}
 
 
+class Rectangle(BaseModel):
+    x: int = Field(ge=0, le=16384)
+    y: int = Field(ge=0, le=16384)
+    width: int = Field(ge=32, le=16384)
+    height: int = Field(ge=32, le=16384)
+
+
 class Scene(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    source: str = Field(max_length=160)
+    source: str = Field(default='', max_length=160)
+    kind: str = Field(default='window', pattern='^(window|desktop|region)$')
+    region: Rectangle | None = None
+    format: str = Field(default='source', pattern='^(source|landscape|portrait)$')
+    volume: int = Field(default=100, ge=0, le=150)
     audio: str = Field(default='', max_length=30)
     camera: str = Field(default='', max_length=30)
     position: str = Field(default='right', pattern='^(left|right)$')
 
 
-class Capture(Scene):
-    x: int = Field(ge=0, le=16384)
-    y: int = Field(ge=0, le=16384)
-    width: int = Field(ge=32, le=16384)
-    height: int = Field(ge=32, le=16384)
+class Capture(Scene, Rectangle):
+    pass
+
+
+class Preview(Rectangle):
+    format: str = Field(default='source', pattern='^(source|landscape|portrait)$')
 
 
 def authorize(request):
@@ -142,35 +155,76 @@ def delete_scene(request: Request, scene: Scene):
     return {'ok': True}
 
 
-def command(capture):
+def capture_input(rect):
     executable = shutil.which('ffmpeg')
     if not executable:
         raise HTTPException(503, 'Instale o FFmpeg em Componentes da Loja.')
     env, (screen_width, screen_height) = xorg_session()
-    display = env['DISPLAY']
+    width = min(rect.width, screen_width - rect.x) & ~1
+    height = min(rect.height, screen_height - rect.y) & ~1
+    if width < 32 or height < 32:
+        raise HTTPException(422, 'O recorte está fora da área Xorg visível.')
+    source = [executable, '-hide_banner', '-loglevel', 'warning', '-nostats',
+              '-thread_queue_size', '64', '-f', 'x11grab', '-framerate', '30',
+              '-video_size', f'{width}x{height}', '-i', f"{env['DISPLAY']}+{rect.x},{rect.y}"]
+    return source, env, width
+
+
+def framing(format, resolution):
+    long, short = resolution
+    size = {'landscape': (long, short), 'portrait': (short, long)}.get(format)
+    if not size:
+        return None
+    w, h = size
+    return (f'scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,'
+            f'pad={w}:{h}:(ow-iw)/2:(oh-ih)/2')
+
+
+@router.post('/previa')
+def preview(request: Request, rect: Preview):
+    authorize(request)
+    source, env, _ = capture_input(rect)
+    resize = framing(rect.format, (720, 406)) or 'scale=720:720:force_original_aspect_ratio=decrease'
+    try:
+        result = subprocess.run(source + [
+            '-map', '0:v', '-frames:v', '1', '-vf', resize,
+            '-c:v', 'mjpeg', '-threads', '1', '-f', 'image2pipe', 'pipe:1',
+        ], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=4, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(503, 'Não foi possível atualizar a prévia da fonte.') from exc
+    if not result.stdout:
+        raise HTTPException(503, 'A fonte não retornou uma imagem.')
+    return {'jpeg': b64encode(result.stdout).decode('ascii')}
+
+
+def command(capture):
+    cmd, env, width = capture_input(capture)
     if capture.audio and capture.audio not in devices(r'dsp(?:[0-9]+(?:\.[0-9]+)?)?'):
         raise HTTPException(422, 'Fonte de áudio indisponível.')
     if capture.camera and capture.camera not in devices(r'video[0-9]+'):
         raise HTTPException(422, 'Câmera indisponível.')
-    width = min(capture.width, screen_width - capture.x) & ~1
-    height = min(capture.height, screen_height - capture.y) & ~1
-    if width < 32 or height < 32:
-        raise HTTPException(422, 'O recorte está fora da área Xorg visível.')
-    cmd = [executable, '-hide_banner', '-loglevel', 'warning', '-nostats',
-           '-thread_queue_size', '64', '-f', 'x11grab', '-framerate', '30',
-           '-video_size', f'{width}x{height}', '-i', f'{display}+{capture.x},{capture.y}']
     if capture.camera:
         cmd += ['-thread_queue_size', '64', '-f', 'v4l2', '-i', '/dev/' + capture.camera]
     if capture.audio:
         cmd += ['-thread_queue_size', '256', '-f', 'oss', '-i', '/dev/' + capture.audio]
+    filters = []
+    video = '[0:v]'
     if capture.camera:
-        edge = '12' if capture.position == 'left' else 'W-w-12'
-        cmd += ['-filter_complex', f'[1:v]scale={max(16, (width // 4) & ~1)}:-2[cam];'
-                f'[0:v][cam]overlay={edge}:H-h-12[out]', '-map', '[out]']
+        edge = '12' if capture.position == 'left' else 'max(0,W-w-12)'
+        filters.append(f'[1:v]scale={max(16, (width // 4) & ~1)}:-2[cam]')
+        filters.append(f'{video}[cam]overlay={edge}:max(0,H-h-12)[composed]')
+        video = '[composed]'
+    resize = framing(capture.format, (1920, 1080))
+    if resize:
+        filters.append(f'{video}{resize}[formatted]')
+        video = '[formatted]'
+    if filters:
+        cmd += ['-filter_complex', ';'.join(filters), '-map', video]
     else:
         cmd += ['-map', '0:v']
     if capture.audio:
-        cmd += ['-map', f'{2 if capture.camera else 1}:a', '-c:a', 'aac']
+        cmd += ['-map', f'{2 if capture.camera else 1}:a', '-af', f'volume={capture.volume / 100}',
+                '-c:a', 'aac']
     cmd += ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
             '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1']
     return cmd, env
