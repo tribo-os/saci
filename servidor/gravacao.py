@@ -1,17 +1,20 @@
 """Grava o retângulo escolhido no quiosque e publica um pacote de vídeo no Workspace."""
-from base64 import b64encode
+from base64 import b64decode, b64encode
+from binascii import Error as Base64Error
 from contextlib import contextmanager
 from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import sqlite3
 import stat
 import subprocess
 from tempfile import TemporaryFile
 from threading import Lock, Thread, Timer
+from time import monotonic
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
@@ -20,6 +23,7 @@ from pydantic import BaseModel, Field
 router = APIRouter(prefix='/gravacao')
 lock = Lock()
 active = None
+camera_pipe = None
 last = {'state': 'idle'}
 
 
@@ -74,6 +78,29 @@ def database():
 def devices(pattern):
     return sorted(p.name for p in Path('/dev').iterdir()
                   if re.fullmatch(pattern, p.name) and os.access(p, os.R_OK))
+
+
+def audio_inputs():
+    try:
+        status = Path('/dev/sndstat').read_text(errors='replace')
+    except OSError:
+        status = ''
+    listed = []
+    for line in status.splitlines():
+        match = re.match(r'pcm(\d+): <(.+?)> .*?\((play/rec|rec)\)(.*)', line)
+        if not match:
+            continue
+        unit, label, _, flags = match.groups()
+        value = f'dsp{unit}'
+        if os.access('/dev/' + value, os.R_OK):
+            if 'default' in flags:
+                label += ' · padrão'
+            listed.append({'value': value, 'label': label})
+    if listed:
+        return listed
+    return [{'value': name, 'label': 'Entrada padrão do sistema' if name == 'dsp'
+             else 'Entrada de áudio ' + name.removeprefix('dsp')}
+            for name in devices(r'dsp(?:[0-9]+(?:\.[0-9]+)?)?')]
 
 
 def owner_authority(path):
@@ -136,7 +163,7 @@ def config(request: Request):
         scenes = [json.loads(row[0]) for row in db.execute('SELECT data FROM scenes ORDER BY name')]
     reason = capture_status()
     return dict(scenes=scenes, audio=devices(r'dsp(?:[0-9]+(?:\.[0-9]+)?)?'),
-                camera=devices(r'video[0-9]+'), ready=not reason, reason=reason)
+                camera=devices(r'video[0-9]+'), audioInputs=audio_inputs(), ready=not reason, reason=reason)
 
 
 @router.post('/cena')
@@ -155,7 +182,7 @@ def delete_scene(request: Request, scene: Scene):
     return {'ok': True}
 
 
-def capture_input(rect):
+def capture_input(rect, *, preview=False):
     executable = shutil.which('ffmpeg')
     if not executable:
         raise HTTPException(503, 'Instale o FFmpeg em Componentes da Loja.')
@@ -164,8 +191,9 @@ def capture_input(rect):
     height = min(rect.height, screen_height - rect.y) & ~1
     if width < 32 or height < 32:
         raise HTTPException(422, 'O recorte está fora da área Xorg visível.')
-    source = [executable, '-hide_banner', '-loglevel', 'warning', '-nostats',
-              '-thread_queue_size', '64', '-f', 'x11grab', '-framerate', '30',
+    source = [executable, '-hide_banner', '-loglevel', 'error', '-nostats',
+              '-filter_threads', '1', '-filter_complex_threads', '1',
+              '-thread_queue_size', '8', '-f', 'x11grab', '-framerate', '5' if preview else '30',
               '-video_size', f'{width}x{height}', '-i', f"{env['DISPLAY']}+{rect.x},{rect.y}"]
     return source, env, width
 
@@ -183,28 +211,36 @@ def framing(format, resolution):
 @router.post('/previa')
 def preview(request: Request, rect: Preview):
     authorize(request)
-    source, env, _ = capture_input(rect)
-    resize = framing(rect.format, (720, 406)) or 'scale=720:720:force_original_aspect_ratio=decrease'
+    source, env, _ = capture_input(rect, preview=True)
+    resize = framing(rect.format, (720, 406)) or 'scale=720:720:force_original_aspect_ratio=decrease:force_divisible_by=2'
     try:
         result = subprocess.run(source + [
             '-map', '0:v', '-frames:v', '1', '-vf', resize,
-            '-c:v', 'mjpeg', '-threads', '1', '-f', 'image2pipe', 'pipe:1',
+            '-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-threads', '1', '-f', 'image2pipe', 'pipe:1',
         ], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=4, check=True)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise HTTPException(503, 'Não foi possível atualizar a prévia da fonte.') from exc
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.decode(errors='replace').strip().splitlines()
+        raise HTTPException(503, detail[-1][:300] if detail else 'O FFmpeg não retornou a prévia.') from exc
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(503, 'A prévia do Xorg não respondeu.') from exc
     if not result.stdout:
         raise HTTPException(503, 'A fonte não retornou uma imagem.')
     return {'jpeg': b64encode(result.stdout).decode('ascii')}
 
 
-def command(capture):
+def command(capture, camera_fd=None):
     cmd, env, width = capture_input(capture)
-    if capture.audio and capture.audio not in devices(r'dsp(?:[0-9]+(?:\.[0-9]+)?)?'):
+    if capture.audio and capture.audio not in ({item['value'] for item in audio_inputs()}
+                                                | set(devices(r'dsp(?:[0-9]+(?:\.[0-9]+)?)?'))):
         raise HTTPException(422, 'Fonte de áudio indisponível.')
-    if capture.camera and capture.camera not in devices(r'video[0-9]+'):
+    if capture.camera and camera_fd is None and capture.camera not in devices(r'video[0-9]+'):
         raise HTTPException(422, 'Câmera indisponível.')
-    if capture.camera:
-        cmd += ['-thread_queue_size', '64', '-f', 'v4l2', '-i', '/dev/' + capture.camera]
+    if camera_fd is not None:
+        cmd += ['-thread_queue_size', '8', '-probesize', '32', '-analyzeduration', '0',
+                '-use_wallclock_as_timestamps', '1', '-f', 'image2pipe', '-framerate', '12',
+                '-c:v', 'mjpeg', '-i', f'pipe:{camera_fd}']
+    elif capture.camera:
+        cmd += ['-thread_queue_size', '8', '-f', 'v4l2', '-i', '/dev/' + capture.camera]
     if capture.audio:
         cmd += ['-thread_queue_size', '256', '-f', 'oss', '-i', '/dev/' + capture.audio]
     filters = []
@@ -284,31 +320,84 @@ def record(process, log, folder, stage, title, scene):
             os.close(stage_fd)
         os.close(folder)
         with lock:
+            close_camera()
             active, last = None, result or {'state': 'error', 'detail': 'Falha ao finalizar a gravação.'}
+
+
+def close_camera():
+    global camera_pipe
+    if camera_pipe is not None:
+        os.close(camera_pipe)
+        camera_pipe = None
+
+
+class CameraFrame(BaseModel):
+    jpeg: str = Field(min_length=4, max_length=400000)
+
+
+@router.post('/camera')
+def feed_camera(request: Request, frame: CameraFrame):
+    authorize(request)
+    try:
+        data = memoryview(b64decode(frame.jpeg, validate=True))
+    except (Base64Error, ValueError) as exc:
+        raise HTTPException(422, 'Quadro da câmera inválido.') from exc
+    if bytes(data[:2]) != b'\xff\xd8' or bytes(data[-2:]) != b'\xff\xd9':
+        raise HTTPException(422, 'Quadro da câmera inválido.')
+    with lock:
+        if camera_pipe is None or active is None or last['state'] != 'recording':
+            raise HTTPException(409, 'A gravação da câmera foi encerrada.')
+        deadline = monotonic() + 1.5
+        try:
+            while data:
+                if not select.select([], [camera_pipe], [], max(0, deadline - monotonic()))[1]:
+                    raise TimeoutError()
+                data = data[os.write(camera_pipe, data):]
+        except OSError as exc:
+            close_camera()
+            raise HTTPException(503, 'O FFmpeg deixou de receber os quadros da câmera.') from exc
+    return {'ok': True}
 
 
 @router.post('/iniciar')
 def start(request: Request, capture: Capture):
-    global active, last
+    global active, camera_pipe, last
     authorize(request)
     with lock:
         if active is not None:
             raise HTTPException(409, 'Já há uma gravação em andamento.')
-        cmd, env = command(capture)
         token = uuid4().hex[:10]
         name = re.sub(r'[/\\\x00-\x1f]', '-', capture.name).strip(' .') or 'Gravação'
         name = name.encode()[:120].decode(errors='ignore')
         title = name + datetime.now().strftime(' %Y-%m-%d %H-%M-%S ') + token
         stage = '.gravacao-' + token
         with tutorial_folder() as folder:
-            log = TemporaryFile()
-            os.mkdir(stage, 0o700, dir_fd=folder)
+            reader, writer = os.pipe() if capture.camera == 'browser' else (None, None)
+            log = None
+            stage_created = False
             try:
-                process = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
-            except OSError as exc:
-                log.close()
-                os.rmdir(stage, dir_fd=folder)
+                if writer is not None:
+                    os.set_blocking(writer, False)
+                cmd, env = command(capture, reader)
+                log = TemporaryFile()
+                os.mkdir(stage, 0o700, dir_fd=folder)
+                stage_created = True
+                process = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           stderr=log, pass_fds=() if reader is None else (reader,))
+            except (OSError, HTTPException) as exc:
+                if writer is not None:
+                    os.close(writer)
+                if log is not None:
+                    log.close()
+                if stage_created:
+                    os.rmdir(stage, dir_fd=folder)
+                if isinstance(exc, HTTPException):
+                    raise
                 raise HTTPException(503, 'Não foi possível iniciar o FFmpeg.') from exc
+            finally:
+                if reader is not None:
+                    os.close(reader)
+            camera_pipe = writer
             active, last = process, {'state': 'recording'}
             Thread(target=record, args=(process, log, os.dup(folder), stage, title, capture), daemon=True).start()
         return last
@@ -333,6 +422,7 @@ def stop(request: Request):
     with lock:
         if active and last['state'] == 'recording':
             last = {'state': 'finishing'}
+            close_camera()
             try:
                 with active.stdin as control:
                     control.write(b'q\n')
