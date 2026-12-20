@@ -597,3 +597,12 @@ saci-cover-flow.is-single .saci-cover-dots {
 .saci-model-tools {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0}
 .saci-model-tools :is(select,button) {max-width:100%;font:inherit;color:inherit;border:1px solid color-mix(in srgb,currentColor 24%,transparent);background:var(--paje-color-surface);border-radius:var(--paje-radius-md);padding:6px;cursor:pointer}
 .saci-model-tools small {line-height:1.5;opacity:.8}
+
+.saci-cover-nav[hidden] {
+  display: none;
+}
+
+.saci-cover-nav[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}

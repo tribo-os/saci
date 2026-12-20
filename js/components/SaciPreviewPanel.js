@@ -30,6 +30,7 @@ export class SaciPreviewPanel extends PajeElement {
     this.gallery = [];
     this.paneId = 'primary';
     this.path = '';
+    this.catalogPaging = null;
     /** @type {import('./SaciCoverFlow.js').SaciCoverFlow|null} */
     this.cover = null;
   }
@@ -77,18 +78,21 @@ export class SaciPreviewPanel extends PajeElement {
     }
     const slides = this.slidesFor(entry);
 
-    // Mesmo conjunto de capas: só desliza para a nova e atualiza os textos.
-    if (!entry.model && slides.length && this.cover?.isConnected && this.sameSlides(slides)) {
-      this.cover.setData(this.cover.slides, entry.path, this.paneId);
-      this.fillArt(entry);
-      if(iconForEntry(entry)==='mime-audio'){
-        const hero=this.querySelector('#saci-preview-hero');
-        hero.querySelector('.saci-media-preview')?.remove();
-        this.renderPlayer(hero,entry,'audio');
+    // Preserve o foco nas setas ao substituir as capas por outra página.
+    if (!entry.model && slides.length && this.cover?.isConnected) {
+      const sameSlides = this.sameSlides(slides);
+      const sameCatalog = this.catalogPaging && this.cover.paging && this.cover.paneId === this.paneId;
+      if (sameSlides || sameCatalog) {
+        this.updateCarousel(sameSlides ? this.cover.slides : slides, entry);
+        if (iconForEntry(entry) === 'mime-audio') {
+          const hero = this.querySelector('#saci-preview-hero');
+          hero.querySelector('.saci-media-preview')?.remove();
+          this.renderPlayer(hero, entry, 'audio');
+        }
+        this.querySelector('#saci-preview-caption').innerHTML = this.captionMarkup(entry);
+        this.querySelector('#saci-preview-body').innerHTML = this.bodyMarkup(entry);
+        return;
       }
-      this.querySelector('#saci-preview-caption').innerHTML = this.captionMarkup(entry);
-      this.querySelector('#saci-preview-body').innerHTML = this.bodyMarkup(entry);
-      return;
     }
 
     host.innerHTML = `
@@ -223,9 +227,14 @@ export class SaciPreviewPanel extends PajeElement {
   addCarousel(hero,slides,entry){
     this.cover=document.createElement('saci-cover-flow');
     hero.append(this.cover);
-    this.cover.setData(slides,entry.path,this.paneId);
+    this.updateCarousel(slides, entry);
+  }
+
+  updateCarousel(slides, entry) {
+    const paging = entry.catalogBook ? this.catalogPaging : null;
+    this.cover.setData(slides, entry.path, this.paneId, paging);
     for(const figure of this.cover.querySelectorAll('.saci-cover-slide')){
-      if(!slides[Number(figure.dataset.slide)].src){
+      if(!slides[Number(figure.dataset.slide)].src && !figure.querySelector('paje-symbol')){
         const symbol=document.createElement('paje-symbol');
         symbol.setAttribute('name',entry.book?'document':iconForEntry(entry)==='mime-audio'?'music':'image');
         symbol.setAttribute('size','64');
@@ -493,8 +502,9 @@ export class SaciPreviewPanel extends PajeElement {
     });
 
     saciState.subscribe('previewOpen', () => this.renderContent());
-    globalEventBus.on('saci:selection-changed', ({ entries, gallery, paneId, path }) => {
+    globalEventBus.on('saci:selection-changed', ({ entries, gallery, paneId, path, catalogPaging }) => {
       this.path = path || '';
+      this.catalogPaging = catalogPaging || null;
       this.entries = entries || [];
       this.gallery = gallery || [];
       this.paneId = paneId || 'primary';

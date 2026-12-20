@@ -26,6 +26,7 @@ export class SaciCoverFlow extends PajeElement {
     this.slides = [];
     this.index = 0;
     this.paneId = 'primary';
+    this.paging = null;
     this.dragging = null;
   }
 
@@ -50,7 +51,7 @@ export class SaciCoverFlow extends PajeElement {
           <paje-symbol name="forward" size="15"></paje-symbol>
         </button>
 
-        <span class="saci-cover-counter" id="cover-counter"></span>
+        <span class="saci-cover-counter" id="cover-counter" aria-live="polite"></span>
       </div>
 
       <div class="saci-cover-dots" id="cover-dots"></div>
@@ -63,9 +64,11 @@ export class SaciCoverFlow extends PajeElement {
    * @param {Array<object>} slides
    * @param {string} activePath
    * @param {string} paneId
+   * @param {{page: number, lastPage?: number, hasNext: boolean}|null} paging
    */
-  setData(slides, activePath, paneId = 'primary') {
+  setData(slides, activePath, paneId = 'primary', paging = null) {
     this.paneId = paneId;
+    this.paging = paging;
 
     const changed = slides.length !== this.slides.length
       || slides.some((slide, i) => slide.path !== this.slides[i]?.path);
@@ -148,8 +151,11 @@ export class SaciCoverFlow extends PajeElement {
 
     const counter = this.querySelector('#cover-counter');
     if (counter) {
-      counter.textContent = this.slides.length > 1 ? `${this.index + 1} / ${this.slides.length}` : '';
-      counter.hidden = this.slides.length <= 1;
+      const position = `${this.index + 1} / ${this.slides.length}`;
+      const page = this.paging?.page;
+      const last = this.paging?.lastPage;
+      counter.textContent = page ? `${position} · Página ${page}${last > 1 ? ' de ' + last : ''}` : position;
+      counter.hidden = !page && this.slides.length <= 1;
     }
 
     this.applyBackdrop();
@@ -172,17 +178,36 @@ export class SaciCoverFlow extends PajeElement {
     }
   }
 
+  canTurnPage(step) {
+    return step < 0 ? this.paging?.page > 1 : Boolean(this.paging?.hasNext);
+  }
+
   syncNav() {
-    const single = this.slides.length <= 1;
+    const hideNavigation = this.slides.length <= 1 && !this.canTurnPage(-1) && !this.canTurnPage(1);
     this.querySelectorAll('.saci-cover-nav').forEach(button => {
-      button.hidden = single;
+      const step = Number(button.dataset.step);
+      const boundary = this.slides[this.index + step] === undefined;
+      const pageAvailable = this.canTurnPage(step);
+      button.hidden = hideNavigation;
+      const label = boundary && pageAvailable ? (step < 0 ? 'Página anterior' : 'Próxima página')
+        : (step < 0 ? 'Capa anterior' : 'Próxima capa');
+      button.title = label;
+      button.setAttribute('aria-label', label);
+      button.setAttribute('aria-disabled', String(Boolean(this.paging) && boundary && !pageAvailable));
     });
   }
 
-  /** Move a seleção — quem manda no estado é o painel de arquivos. */
+  /** Move a seleção; o painel de arquivos também controla as páginas do catálogo. */
   go(index) {
-    const next = this.slides[Math.max(0, Math.min(this.slides.length - 1, index))];
-    if (!next || next.path === this.current?.path) return;
+    if (index < 0 || index >= this.slides.length) {
+      const step = index < 0 ? -1 : 1;
+      if (this.canTurnPage(step)) {
+        globalEventBus.emit('saci:catalog-page', { paneId: this.paneId, step });
+      }
+      return;
+    }
+    const next = this.slides[index];
+    if (next.path === this.current?.path) return;
     globalEventBus.emit('saci:select-path', { paneId: this.paneId, path: next.path });
   }
 

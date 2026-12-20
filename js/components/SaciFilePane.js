@@ -34,6 +34,8 @@ export class SaciFilePane extends PajeElement {
     this.currentPath = '';
     this.searchQuery = '';
     this.catalogPage = 1;
+    this.catalogPaging = null;
+    this.catalogTurn = null;
     this.catalogDownloaded = false;
     this.catalogMode = 'auto';
     this.catalogBooks = [];
@@ -114,10 +116,11 @@ export class SaciFilePane extends PajeElement {
     return this.reload();
   }
 
-  async reload() {
+  async reload(pageTurn = null) {
     const body = this.querySelector('#pane-body');
     if (!body) return;
     const sequence = ++this.loadSequence;
+    this.catalogTurn = pageTurn;
     this.catalogRequest?.abort();
     this.stopBookCovers?.();
     const catalog = this.querySelector('.saci-book-catalog');
@@ -129,9 +132,16 @@ export class SaciFilePane extends PajeElement {
     if (remote) {
       this.entries = [];
       this.ancestors = [];
-      this.catalogBooks = [];
-      this.emitSelection();
-      await this.loadBookCatalog(catalog, sequence);
+      if (!pageTurn) {
+        this.catalogBooks = [];
+        this.catalogPaging = null;
+        this.emitSelection();
+      }
+      try {
+        await this.loadBookCatalog(catalog, sequence, pageTurn);
+      } finally {
+        if (sequence === this.loadSequence) this.catalogTurn = null;
+      }
       return;
     }
 
@@ -165,12 +175,28 @@ export class SaciFilePane extends PajeElement {
     this.emitSelection();
   }
 
-  async loadBookCatalog(catalog, sequence) {
+  async changeCatalogPage(step, fromCarousel = false) {
+    const paging = this.catalogPaging;
+    if (this.searchProvider !== 'gutenberg' || this.catalogTurn || !paging) return;
+    if (!(step === 1 && paging.hasNext) && !(step === -1 && paging.page > 1)) return;
+
+    const loading = this.reload({ page: paging.page + step, step, fromCarousel });
+    const sequence = this.loadSequence;
+    await loading;
+    if (!fromCarousel && sequence === this.loadSequence) {
+      const next = this.querySelector(`[data-book-page="${step}"]:enabled`)
+        || this.querySelector('[data-book-page]:enabled')
+        || this.querySelector('.saci-catalog-header h2');
+      next?.focus({ preventScroll: true });
+    }
+  }
+
+  async loadBookCatalog(catalog, sequence, pageTurn) {
     const query = this.searchQuery;
     const downloaded = this.catalogDownloaded;
     this.catalogRequest = new AbortController();
     const { signal } = this.catalogRequest;
-    catalog.innerHTML = `
+    if (!pageTurn) catalog.innerHTML = `
       <div class="saci-catalog-header">
         <h2 tabindex="-1">Projeto Gutenberg</h2>
         <select class="saci-book-mode" aria-label="Pesquisar por" title="Pesquisar por" ${downloaded ? 'hidden' : ''}>
@@ -183,7 +209,8 @@ export class SaciFilePane extends PajeElement {
           <button type="button" class="saci-segment${downloaded ? ' is-active' : ''}" aria-pressed="${downloaded}">Baixados</button>
         </div>
       </div>
-      <div class="saci-catalog-results" aria-busy="true">
+      <p class="saci-catalog-status saci-catalog-page-status" role="status" hidden></p>
+      <div class="saci-catalog-results">
         <p class="saci-catalog-status" role="status">Carregando livros…</p>
       </div>
       <nav class="saci-book-pages" aria-label="Páginas de livros" hidden></nav>
@@ -198,6 +225,10 @@ export class SaciFilePane extends PajeElement {
     };
     const results = catalog.querySelector('.saci-catalog-results');
     const pagination = catalog.querySelector('.saci-book-pages');
+    const pageStatus = catalog.querySelector('.saci-catalog-page-status');
+    pageStatus.hidden = !pageTurn;
+    pageStatus.textContent = pageTurn ? `Carregando página ${pageTurn.page}…` : '';
+    results.setAttribute('aria-busy', 'true');
     catalog.querySelectorAll('.saci-segment').forEach((button, index) => {
       button.onclick = () => {
         const next = index === 1;
@@ -210,9 +241,13 @@ export class SaciFilePane extends PajeElement {
     });
     try {
       const { books, hasNext, page, lastPage, source, offline, total, byTopic } =
-        await gutenbergBooks(query, this.catalogPage, downloaded, this.catalogMode, signal);
+        await gutenbergBooks(query, pageTurn?.page ?? this.catalogPage, downloaded, this.catalogMode, signal);
       if (sequence !== this.loadSequence) return;
+      if (pageTurn && (page !== pageTurn.page || source !== this.catalogPaging?.source)) {
+        throw new Error(`Não foi possível carregar a página ${pageTurn.page}. Tente novamente.`);
+      }
       this.catalogPage = page;
+      this.catalogPaging = { page, lastPage, hasNext, source };
       this.catalogBooks = books.map(book => ({
         type: 'file',
         name: 'livro.epub',
@@ -268,28 +303,31 @@ export class SaciFilePane extends PajeElement {
           this.selectByPath(this.catalogBooks[Number(button.dataset.coverIndex)].path);
         };
       });
-      this.emitSelection();
+      const selected = pageTurn?.fromCarousel ? this.catalogBooks.at(pageTurn.step === 1 ? 0 : -1) : null;
+      if (pageTurn) {
+        this.selection.clear();
+        results.scrollTop = 0;
+      }
+      if (selected) this.selectByPath(selected.path);
+      else this.emitSelection();
+      pageStatus.hidden = true;
       results.querySelectorAll('[data-book-index]').forEach(button => {
         button.onclick = () => this.bookAction(books[Number(button.dataset.bookIndex)], button);
       });
       pagination.querySelectorAll('[data-book-page]').forEach(button => {
-        button.onclick = async () => {
-          this.catalogPage = page + Number(button.dataset.bookPage);
-          await this.reload();
-          if (sequence + 1 !== this.loadSequence) return;
-          const footer = catalog.querySelector('.saci-book-pages');
-          const next = footer.querySelector(`[data-book-page="${button.dataset.bookPage}"]:enabled`)
-            || footer.querySelector('button:enabled');
-          (next || catalog.querySelector('h2')).focus({ preventScroll: true });
-        };
+        button.onclick = () => this.changeCatalogPage(Number(button.dataset.bookPage));
       });
     } catch (error) {
       if (sequence !== this.loadSequence) return;
-      const status = results.firstElementChild;
-      status.setAttribute('role', 'alert');
-      status.textContent = error.message;
+      if (pageTurn) {
+        pageStatus.textContent = error.message;
+      } else {
+        const status = results.firstElementChild;
+        status.setAttribute('role', 'alert');
+        status.textContent = error.message;
+      }
     } finally {
-      results.removeAttribute('aria-busy');
+      if (sequence === this.loadSequence) results.removeAttribute('aria-busy');
     }
   }
 
@@ -730,7 +768,8 @@ export class SaciFilePane extends PajeElement {
         path: this.currentPath,
         total: this.catalogBooks.length,
         entries: this.catalogBooks.filter(entry => this.selection.has(entry.path)),
-        gallery: this.catalogBooks
+        gallery: this.catalogBooks,
+        catalogPaging: this.catalogPaging
       });
       return;
     }

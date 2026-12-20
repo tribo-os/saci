@@ -803,3 +803,9 @@ saci-file-pane {
   font-size: var(--saci-ui-size-sm);
 }
 
+
+.saci-catalog-page-status {
+  flex: none;
+  margin: 0;
+  padding: var(--paje-space-2) var(--paje-space-4);
+}

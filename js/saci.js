@@ -260,6 +260,9 @@ export class SaciApp {
     globalEventBus.on('saci:select-path', ({ paneId, path }) => {
       this.pane(paneId)?.selectByPath(path);
     });
+    globalEventBus.on('saci:catalog-page', ({ paneId, step }) => {
+      this.pane(paneId)?.changeCatalogPage(step, true);
+    });
     globalEventBus.on('saci:open-entry', (entry) => {
       if(entry.bundle&&!entry.bundle.tracks)return openFile(entry.bundle.main);
       if (entry.type === 'dir') {
