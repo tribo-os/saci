@@ -251,10 +251,13 @@ def start_file_index():
 def workspace_search(options: busca.Search):
     if options.path.startswith(('@', 'saci:')) or options.path.split('/', 1)[0] == '.Trash':
         raise HTTPException(422, 'Escolha uma pasta local do Workspace.')
-    with fs.directory(fs.parts(options.path)):
-        pass
-    with lock, database().begin() as c:
-        return busca.search_index(c, options, normalized, decorate)
+    snapshot = busca.current_folder(fs, options.path)
+    with lock:
+        engine = database()
+        with engine.begin() as c:
+            busca.sync_folder(c, options.path, snapshot)
+        with engine.begin() as c:
+            return busca.search_index(c, options, normalized, decorate)
 
 
 @router.get('/busca/indice')

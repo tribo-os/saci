@@ -1,6 +1,6 @@
 """Índice de nomes e metadados do Workspace para o worker da conta."""
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import date, datetime, timezone
 import errno
 import fcntl
@@ -19,11 +19,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 MAX_RESULTS = 200
+CURRENT_FOLDER_LIMIT = 4000
 UPSERT = '''
     INSERT INTO file_index VALUES (?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(path) DO UPDATE SET parent=excluded.parent,name=excluded.name, folded=excluded.folded,
       kind=excluded.kind,ext=excluded.ext,size=excluded.size,mtime=excluded.mtime,
       birth=excluded.birth,mode=excluded.mode,generation=excluded.generation
+    WHERE excluded.generation >= file_index.generation
 '''
 dirty = Event()
 ready = Event()
@@ -53,10 +55,45 @@ def fold(value):
     return unicodedata.normalize('NFC', value.casefold())
 
 
-def scan_folder(fs, fd, path, generation, device, depth=0):
+def personal_device(fs, parent, name, device, info):
+    # The installer can mount each standard Workspace library on its own ZFS dataset.
+    return info.st_dev == device or (not parent and name in fs.FOLDERS and stat.S_ISDIR(info.st_mode))
+
+
+@contextmanager
+def indexed_directory(fs, path):
+    with fs.directory([]) as root:
+        fd = os.dup(root)
+        try:
+            parent = ''
+            device = os.fstat(fd).st_dev
+            for part in fs.parts(path):
+                if part == '.zfs' or (not parent and part in (fs.BIN, '.Trash')):
+                    raise HTTPException(422, 'Escolha uma pasta pessoal do Workspace.')
+                try:
+                    child = os.open(part, fs.DIRECTORY, dir_fd=fd)
+                except PermissionError as error:
+                    raise HTTPException(403, 'Sem permissão para ler esta pasta.') from error
+                except OSError as error:
+                    if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                        raise
+                    raise HTTPException(404, 'Pasta indisponível.') from error
+                os.close(fd)
+                fd = child
+                info = os.fstat(fd)
+                if not personal_device(fs, parent, part, device, info):
+                    raise HTTPException(422, 'Escolha uma pasta pessoal do Workspace.')
+                device = info.st_dev
+                parent = '/'.join(filter(None, (parent, part)))
+            yield fd, device
+        finally:
+            os.close(fd)
+
+
+def folder_items(fs, fd, path, generation, device):
     with os.scandir(fd) as children:
         for child in children:
-            if not path and child.name in (fs.BIN, '.Trash'):
+            if child.name == '.zfs' or (not path and child.name in (fs.BIN, '.Trash')):
                 continue
             if any(0xD800 <= ord(char) <= 0xDFFF for char in child.name):
                 continue
@@ -64,26 +101,66 @@ def scan_folder(fs, fd, path, generation, device, depth=0):
                 info = child.stat(follow_symlinks=False)
             except (PermissionError, FileNotFoundError):
                 continue
-            if info.st_dev != device:
-                continue
             is_dir = stat.S_ISDIR(info.st_mode)
-            if not is_dir and not stat.S_ISREG(info.st_mode):
+            if not (is_dir or stat.S_ISREG(info.st_mode)) or not personal_device(fs, path, child.name, device, info):
                 continue
             key = '/'.join(filter(None, (path, child.name)))
-            yield (key, path, child.name, fold(child.name), 'dir' if is_dir else 'file',
+            row = (key, path, child.name, fold(child.name), 'dir' if is_dir else 'file',
                    fold(os.path.splitext(child.name)[1][1:]) if not is_dir else '', info.st_size,
                    info.st_mtime, getattr(info, 'st_birthtime', None), info.st_mode, generation)
-            if is_dir and depth < 127:
-                try:
-                    sub = os.open(child.name, fs.DIRECTORY, dir_fd=fd)
-                except OSError as error:
-                    if error.errno not in (errno.EACCES, errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-                        raise
-                    continue
-                try:
-                    yield from scan_folder(fs, sub, key, generation, device, depth+1)
-                finally:
-                    os.close(sub)
+            yield child.name, info, row
+
+
+def scan_folder(fs, fd, path, generation, device, depth=0):
+    for name, info, row in folder_items(fs, fd, path, generation, device):
+        yield row
+        if stat.S_ISDIR(info.st_mode) and depth < 127:
+            try:
+                sub = os.open(name, fs.DIRECTORY, dir_fd=fd)
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                    raise
+                continue
+            try:
+                opened = os.fstat(sub)
+                if (info.st_dev, info.st_ino) == (opened.st_dev, opened.st_ino):
+                    yield from scan_folder(fs, sub, row[0], generation, opened.st_dev, depth+1)
+            finally:
+                os.close(sub)
+
+
+def initialize(c):
+    c.exec_driver_sql('''
+        CREATE TABLE IF NOT EXISTS file_index (
+            path TEXT PRIMARY KEY, parent TEXT, name TEXT, folded TEXT, kind TEXT,
+            ext TEXT, size INT, mtime REAL, birth REAL, mode INT, generation INT)''')
+    c.exec_driver_sql('CREATE INDEX IF NOT EXISTS files_parent ON file_index(parent)')
+    c.exec_driver_sql('CREATE INDEX IF NOT EXISTS files_ext ON file_index(ext)')
+    c.exec_driver_sql('CREATE INDEX IF NOT EXISTS files_mtime ON file_index(mtime)')
+    c.exec_driver_sql('CREATE INDEX IF NOT EXISTS files_name ON file_index(folded,path)')
+
+
+def current_folder(fs, path):
+    generation = time.time_ns()
+    deadline = time.monotonic() + 1.5
+    rows = []
+    complete = True
+    with indexed_directory(fs, path) as (fd, device):
+        for _, _, row in folder_items(fs, fd, path, generation, device):
+            if len(rows) >= CURRENT_FOLDER_LIMIT or time.monotonic() >= deadline:
+                complete = False
+                break
+            rows.append(row)
+    return rows, generation, complete
+
+
+def sync_folder(c, path, snapshot):
+    rows, generation, complete = snapshot
+    initialize(c)
+    if rows:
+        c.exec_driver_sql(UPSERT, rows)
+    if complete:
+        c.exec_driver_sql('DELETE FROM file_index WHERE parent=? AND generation<?', (path, generation))
 
 
 def index_loop(fs, database, tags_lock):
@@ -101,14 +178,7 @@ def index_loop(fs, database, tags_lock):
                 with tags_lock:
                     engine = database()
                 with engine.begin() as c:
-                    c.exec_driver_sql('''
-                        CREATE TABLE IF NOT EXISTS file_index (
-                            path TEXT PRIMARY KEY, parent TEXT, name TEXT, folded TEXT, kind TEXT,
-                            ext TEXT, size INT, mtime REAL, birth REAL, mode INT, generation INT)''')
-                    c.exec_driver_sql('CREATE INDEX IF NOT EXISTS files_parent ON file_index(parent)')
-                    c.exec_driver_sql('CREATE INDEX IF NOT EXISTS files_ext ON file_index(ext)')
-                    c.exec_driver_sql('CREATE INDEX IF NOT EXISTS files_mtime ON file_index(mtime)')
-                    c.exec_driver_sql('CREATE INDEX IF NOT EXISTS files_name ON file_index(folded,path)')
+                    initialize(c)
                 generation = time.time_ns()
                 batch = []
                 with fs.directory([]) as root:
@@ -122,7 +192,7 @@ def index_loop(fs, database, tags_lock):
                 with engine.begin() as c:
                     if batch:
                         c.exec_driver_sql(UPSERT, batch)
-                    c.exec_driver_sql('DELETE FROM file_index WHERE generation<>?', (generation,))
+                    c.exec_driver_sql('DELETE FROM file_index WHERE generation<?', (generation,))
                 ready.set()
                 last_error = None
         except BlockingIOError:
