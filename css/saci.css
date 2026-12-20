@@ -70,6 +70,11 @@ body {
     url('../../../paje-branding/output/wallpapers/master/paje_default.png');
 }
 
+:root[data-paje-embedded] body {
+  padding: 0;
+  background-image: none;
+}
+
 /* Rolagem discreta em toda a aplicação. */
 * {
   scrollbar-width: thin;

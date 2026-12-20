@@ -21,6 +21,13 @@
   border-width: 0;
 }
 
+:root[data-paje-embedded] .saci-app-window {
+  inset: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
 @media (max-width: 900px) {
   .saci-app-window {
     inset: 0;
