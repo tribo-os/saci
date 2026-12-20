@@ -15,7 +15,7 @@ saci-tags label{display:grid;gap:6px;margin-bottom:14px}
 saci-tags .row{border-bottom:1px solid var(--paje-color-border-subtle);padding:9px 0}
 saci-tags .row:not(.colors) button{background:transparent;border-color:transparent;padding:6px}
 saci-tags .row:not(.colors) button:first-child{flex:1;text-align:left;overflow-wrap:anywhere}
-saci-tags small,saci-tags p,#tag-shortcuts small{color:var(--paje-color-text-muted)}
+saci-tags small,saci-tags p,#tag-shortcuts small,#collection-shortcuts small{color:var(--paje-color-text-muted)}
 saci-tags input[type=color]{width:100%;height:36px;padding:3px}
 saci-tags .swatch{padding:0;width:23px;height:23px;border-radius:50%;border:2px solid transparent}
 saci-tags .actions{margin-top:18px}
@@ -23,5 +23,4 @@ saci-tags .danger,saci-tags [role=alert]{color:var(--paje-color-danger)}
 saci-tags .check{display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
 saci-tags input[type=checkbox]{accent-color:var(--paje-color-primary)}
 .tag-point{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;flex-shrink:0}
-#tag-shortcuts .saci-place-label{flex:1;overflow:hidden;text-overflow:ellipsis;text-align:left}
 @container(max-width:570px){saci-tags .grid{grid-template-columns:1fr}}

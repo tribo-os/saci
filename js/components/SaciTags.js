@@ -11,9 +11,11 @@ const palette=['#ED8642','#E65966','#BD74E8','#7085EB','#359FDD','#19AE95','#87B
 class SaciTags extends HTMLElement {
   connectedCallback(){
     this.tags=[];this.groups=[];
-    this.off=[bus.on('saci:tags-panel',entry=>this.open(entry)),bus.on('saci:navigate',()=>this.hidden=true),
+    this.off=[bus.on('saci:tags-panel',entry=>this.open(entry)),
+      bus.on('saci:collections-panel',()=>this.open(undefined,'collection')),
+      bus.on('saci:navigate',()=>this.hidden=true),
       bus.on('tribo:tags-changed',event=>event?.source!==this&&this.load().catch(e=>this.error(e)))];
-    this.ready=()=>{const b=document.querySelector('#manage-tags');if(b)b.onclick=()=>this.open();this.load().catch(e=>this.error(e));};
+    this.ready=()=>this.load().catch(e=>this.error(e));
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',this.ready,{once:true});
     else queueMicrotask(this.ready);
   }
@@ -35,20 +37,21 @@ class SaciTags extends HTMLElement {
       for(const child of this.tags.filter(t=>t.parent===tag.name).reverse())stack.push([child,depth+1]);
     }
     this.tags=flat;
-    const box=document.querySelector('#tag-shortcuts');
+    this.renderShortcuts('#tag-shortcuts', this.tags.filter(t=>!t.parent||t.total).slice(0,8));
+    this.renderShortcuts('#collection-shortcuts', this.groups, true);
+  }
+  renderShortcuts(selector, items, isCollection = false){
+    const box=document.querySelector(selector);
     if(!box)return;
-    document.querySelector('#manage-tags').onclick=()=>this.open();
     box.replaceChildren();
-    const add=(item,isGroup)=>{
-      const b=document.createElement('button');
-      b.className='saci-place';
-      b.innerHTML=(isGroup?'◇ ':dot(item))+'<span class="saci-place-label">'+esc(item.name)+'</span><small>'+(item.total??'')+'</small>';
-      b.onclick=()=>this.filter(isGroup?query(item.filters):item.name);
-      box.append(b);
-    };
-    this.tags.filter(t=>!t.parent||t.total).slice(0,8).forEach(t=>add(t,false));
-    if(this.groups.length)box.insertAdjacentHTML('beforeend','<strong class="saci-section-header">Coleções</strong>');
-    this.groups.forEach(g=>add(g,true));
+    for(const item of items){
+      const button=document.createElement('button');
+      button.type='button';
+      button.className='saci-place';
+      button.innerHTML=(isCollection?'◇ ':dot(item))+'<span class="saci-place-label">'+esc(item.name)+'</span><small>'+(item.total??'')+'</small>';
+      button.onclick=()=>this.filter(isCollection?query(item.filters):item.name);
+      box.append(button);
+    }
   }
   filter(value){
     this.hidden=true;
@@ -56,13 +59,13 @@ class SaciTags extends HTMLElement {
     input.value=value?'tag:'+value:'';
     input.dispatchEvent(new Event('input',{bubbles:true}));
   }
-  async open(entry){
+  async open(entry, view = entry ? 'apply' : 'tag'){
     this.entry=entry;
     this.selected=new Set(entry?.tagStyles?.map(t=>t.name)??entry?.tags??[]);
     this.hidden=false;
     this.innerHTML='<p role="alert">Carregando etiquetas…</p><button>Voltar aos arquivos</button>';
     this.querySelector('button').onclick=()=>this.hidden=true;
-    try{await this.load();this.render(entry?'apply':'tag');}catch(e){this.error(e);}
+    try{await this.load();this.render(view);}catch(e){this.error(e);}
   }
   async save(fn,view){
     try{

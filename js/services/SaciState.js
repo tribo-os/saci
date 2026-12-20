@@ -10,7 +10,8 @@ const PREFS_KEY = 'saci_prefs';
 /** Chaves gravadas no localStorage; o restante do estado é volátil. */
 const PERSISTED = [
   'viewMode', 'sortBy', 'sortOrder', 'showHidden',
-  'tileSize', 'previewOpen', 'sidebarOpen', 'theme', 'splitView'
+  'tileSize', 'previewOpen', 'sidebarOpen', 'theme', 'splitView',
+  'collapsedSidebarSections', 'expandedSystemFolders'
 ];
 
 const DEFAULTS = {
@@ -25,6 +26,8 @@ const DEFAULTS = {
   tileSize: 104,
   previewOpen: true,
   sidebarOpen: true,
+  collapsedSidebarSections: [],
+  expandedSystemFolders: [],
   splitView: false,
   terminalOpen: false,
   theme: 'dark',

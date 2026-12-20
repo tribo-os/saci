@@ -9,6 +9,7 @@ import { openRemoteDialog, openBackupDialog, remoteRequest, remoteProviderName }
 import { SaciDialog } from './SaciDialog.js';
 import { SaciContextMenu } from './SaciContextMenu.js';
 import { workspaceFS } from '../services/WorkspaceFS.js';
+import { saciState } from '../services/SaciState.js';
 import { formatBytes, escapeHtml } from '../services/Formatters.js';
 
 /** Locais virtuais resolvidos pelo SaciApp, não pelo sistema de arquivos. */
@@ -34,58 +35,145 @@ export class SaciSidebar extends PajeElement {
   constructor() {
     super();
     this.currentPath = '';
-    this.collapsedSections = new Set();
+    this.collapsedSections = new Set(saciState.get('collapsedSidebarSections'));
+    this.expandedSystemFolders = new Set(saciState.get('expandedSystemFolders'));
   }
 
   render() {
     this.innerHTML = `
       <nav class="saci-sidebar-inner">
-        ${this.sectionMarkup('quick', 'Acesso rápido', QUICK_PLACES)}
-        <section class="saci-sidebar-section"><button class="saci-place" id="manage-tags"><paje-symbol name="filter" size="16"></paje-symbol><strong>Etiquetas</strong></button><div id="tag-shortcuts"></div></section>
-        ${this.sectionMarkup('places', 'Locais', USER_PLACES)}
+        ${this.sectionMarkup('quick', 'Acesso rápido', this.placeButtons(QUICK_PLACES))}
+        ${this.sectionMarkup('tags', 'Etiquetas', '<div id="tag-shortcuts"></div>', {
+          action: this.sectionAction('manage-tags', 'Gerenciar etiquetas', 'filter')
+        })}
+        ${this.sectionMarkup('collections', 'Coleções', '<div id="collection-shortcuts"></div>', {
+          action: this.sectionAction('manage-collections', 'Gerenciar coleções', 'filter')
+        })}
+        ${this.sectionMarkup('places', 'Locais', this.placeButtons(USER_PLACES))}
         <label class="saci-place saci-developer-toggle"><span>Modo desenvolvedor</span><input type="checkbox" role="switch" id="saci-developer" aria-label="Modo desenvolvedor"><span class="saci-switch-track" aria-hidden="true"></span></label>
-        <button type="button" class="saci-place" id="saci-system" hidden><paje-symbol name="disk" size="17"></paje-symbol><span>/ (somente leitura)</span></button>
-
-            <button type="button" class="saci-place" data-path=".Trash" data-droppable="true">
-              <paje-symbol name="trash" size="17"></paje-symbol>
-              <span class="saci-place-label">Lixeira</span>
-              <span class="saci-badge" id="saci-trash-badge" hidden>0</span>
-            </button>
-        <section class="saci-sidebar-section saci-remote-section"><div class="saci-disks-heading"><span class="saci-section-header">Discos remotos <span id="saci-remote-count"></span></span><button type="button" class="saci-volume-action" id="saci-add-remote" title="Adicionar conexão remota" aria-label="Adicionar conexão remota"><paje-symbol name="plus" size="16"></paje-symbol></button></div><button type="button" id="saci-local-s3" class="saci-place saci-local-s3" title="Abrir bibliotecas locais pelo protocolo S3"><paje-symbol name="package" size="17"></paje-symbol><span class="saci-place-label">Bibliotecas locais S3</span><span class="saci-cloud-badge">S3</span></button><button type="button" class="saci-place" id="saci-backup"><paje-symbol name="archive" size="17"></paje-symbol><span class="saci-place-label">Backup S3</span></button><button type="button" class="saci-place" id="saci-mtp"><paje-symbol name="disk" size="17"></paje-symbol><span class="saci-place-label">Celulares USB (MTP)</span></button><div id="saci-remotes"></div></section>
-        <section class="saci-sidebar-section saci-disks-section"><div class="saci-disks-heading"><span class="saci-section-header">Discos <span id="saci-volume-count"></span></span><button type="button" class="saci-volume-action" id="saci-refresh-volumes" title="Atualizar discos" aria-label="Atualizar discos"><paje-symbol name="refresh" size="16"></paje-symbol></button></div><div id="saci-volumes"></div></section>
+        <div id="saci-system" hidden></div>
+        <button type="button" class="saci-place" data-path=".Trash" data-droppable="true">
+          <paje-symbol name="trash" size="17"></paje-symbol>
+          <span class="saci-place-label">Lixeira</span>
+          <span class="saci-badge" id="saci-trash-badge" hidden>0</span>
+        </button>
+        ${this.sectionMarkup('remote', 'Discos remotos', `
+          <button type="button" id="saci-local-s3" class="saci-place saci-local-s3" title="Abrir bibliotecas locais pelo protocolo S3"><paje-symbol name="package" size="17"></paje-symbol><span class="saci-place-label">Bibliotecas locais S3</span><span class="saci-cloud-badge">S3</span></button>
+          <button type="button" class="saci-place" id="saci-backup"><paje-symbol name="archive" size="17"></paje-symbol><span class="saci-place-label">Backup S3</span></button>
+          <button type="button" class="saci-place" id="saci-mtp"><paje-symbol name="disk" size="17"></paje-symbol><span class="saci-place-label">Celulares USB (MTP)</span></button>
+          <div id="saci-remotes"></div>
+        `, {
+          countId: 'saci-remote-count',
+          action: this.sectionAction('saci-add-remote', 'Adicionar conexão remota', 'plus')
+        })}
+        ${this.sectionMarkup('local', 'Discos locais', '<div id="saci-volumes"></div>', {
+          countId: 'saci-volume-count',
+          action: this.sectionAction('saci-refresh-volumes', 'Atualizar discos', 'refresh')
+        })}
       </nav>
 
       <footer class="saci-storage" id="saci-storage">
-        <div class="saci-storage-head">
-          <paje-symbol name="disk" size="16"></paje-symbol>
-          <div>
-            <strong>Armazenamento</strong>
+        ${this.sectionMarkup('storage', 'Armazenamento', `
+          <div class="saci-storage-head">
+            <paje-symbol name="disk" size="16"></paje-symbol>
             <span id="saci-storage-caption">Calculando…</span>
           </div>
-        </div>
-        <div class="saci-storage-track"><div class="saci-storage-fill" id="saci-storage-fill"></div></div>
+          <div class="saci-storage-track"><div class="saci-storage-fill" id="saci-storage-fill"></div></div>
+        `)}
       </footer>
     `;
   }
 
-  sectionMarkup(id, title, places) {
+  sectionMarkup(id, title, body, { countId, action = '' } = {}) {
+    const collapsed = this.collapsedSections.has(id);
     return `
-      <section class="saci-sidebar-section" data-section="${id}">
-        <button type="button" class="saci-section-header" data-toggle-section="${id}">
-          <span class="saci-section-caret">▾</span>
-          <span>${title}</span>
-        </button>
-        <div class="saci-section-body">
-          ${places.map(place => `
-            <button type="button" class="saci-place" data-path="${escapeHtml(place.path)}"
-                    ${place.path.startsWith('saci:') ? '' : 'data-droppable="true"'}>
-              <paje-symbol name="${place.icon}" size="17"></paje-symbol>
-              <span class="saci-place-label">${escapeHtml(place.label)}</span>
-            </button>
-          `).join('')}
+      <section class="saci-sidebar-section${collapsed ? ' is-collapsed' : ''}">
+        <div class="saci-section-heading">
+          <button type="button" class="saci-section-header" data-toggle-section="${id}"
+                  aria-expanded="${!collapsed}" aria-controls="saci-section-${id}">
+            <span class="saci-section-caret" aria-hidden="true">▾</span>
+            <span>${title}</span>
+            ${countId ? `<span id="${countId}"></span>` : ''}
+          </button>
+          ${action}
         </div>
+        <div class="saci-section-body" id="saci-section-${id}">${body}</div>
       </section>
     `;
+  }
+
+  sectionAction(id, label, icon) {
+    return `<button type="button" class="saci-volume-action" id="${id}" title="${label}" aria-label="${label}"><paje-symbol name="${icon}" size="16"></paje-symbol></button>`;
+  }
+
+  placeButtons(places) {
+    return places.map(place => `
+      <button type="button" class="saci-place" data-path="${escapeHtml(place.path)}"
+              ${place.path.startsWith('saci:') ? '' : 'data-droppable="true"'}>
+        <paje-symbol name="${place.icon}" size="17"></paje-symbol>
+        <span class="saci-place-label">${escapeHtml(place.label)}</span>
+      </button>
+    `).join('');
+  }
+
+  renderSystemFolder({ path, name }, depth) {
+    const node = document.createElement('div');
+    node.className = 'saci-tree-node';
+    node.innerHTML = `
+      <div class="saci-tree-row">
+        <button type="button" class="saci-tree-caret" aria-expanded="false" aria-label="Subpastas de ${escapeHtml(name)}">▶</button>
+        <button type="button" class="saci-tree-folder">
+          <paje-symbol name="${depth === 0 ? 'disk' : 'folder'}" size="16"></paje-symbol>
+          <span class="saci-tree-label">${escapeHtml(name)}</span>
+        </button>
+      </div>
+    `;
+    const row = node.firstElementChild;
+    row.dataset.systemPath = path;
+    row.style.setProperty('--depth', depth);
+    row.classList.toggle('is-active', this.currentPath === path);
+
+    const caret = row.querySelector('.saci-tree-caret');
+    const folder = row.querySelector('.saci-tree-folder');
+    folder.title = name;
+    folder.onclick = () => globalEventBus.emit('saci:navigate', path);
+    const open = async () => {
+      caret.setAttribute('aria-expanded', 'true');
+      const branch = document.createElement('div');
+      node.append(branch);
+      const status = document.createElement('p');
+      status.className = 'saci-tree-status';
+      status.style.setProperty('--depth', depth + 1);
+      status.setAttribute('role', 'status');
+      status.textContent = 'Carregando…';
+      branch.append(status);
+
+      try {
+        const entries = await workspaceFS.list(path, saciState.listOptions({ sortBy: 'name', sortOrder: 'asc' }));
+        if (!branch.isConnected) return;
+        const folders = entries.filter(entry => entry.type === 'dir');
+        if (folders.length) {
+          branch.replaceChildren(...folders.map(entry => this.renderSystemFolder(entry, depth + 1)));
+        } else {
+          status.textContent = 'Sem subpastas';
+        }
+      } catch (error) {
+        status.textContent = error.message || 'Não foi possível listar as subpastas.';
+      }
+    };
+
+    caret.onclick = () => {
+      if (this.expandedSystemFolders.delete(path)) {
+        caret.setAttribute('aria-expanded', 'false');
+        row.nextElementSibling?.remove();
+      } else {
+        this.expandedSystemFolders.add(path);
+        open();
+      }
+      saciState.set('expandedSystemFolders', [...this.expandedSystemFolders]);
+    };
+    if (this.expandedSystemFolders.has(path)) open();
+    return node;
   }
 
   /* ------------------------- arrastar e soltar ------------------------- */
@@ -124,6 +212,9 @@ export class SaciSidebar extends PajeElement {
   syncActive() {
     this.querySelectorAll('.saci-place[data-path]').forEach(place => {
       place.classList.toggle('is-active', (place.dataset.remotePath||place.dataset.path) === this.currentPath);
+    });
+    this.querySelectorAll('[data-system-path]').forEach(row => {
+      row.classList.toggle('is-active', row.dataset.systemPath === this.currentPath);
     });
     this.selectedVolume=this.currentPath.startsWith('@volumes/')?this.currentPath.split('/')[1]:null;
     this.syncVolumeSelection();
@@ -294,7 +385,7 @@ export class SaciSidebar extends PajeElement {
     this.querySelectorAll('[data-toggle-section]').forEach(header => {
       this.listen(header, 'click', () => {
         const id = header.dataset.toggleSection;
-        const section = this.querySelector(`[data-section="${id}"]`);
+        const section = header.closest('.saci-sidebar-section');
         const collapsed = this.collapsedSections.has(id);
 
         if (collapsed) {
@@ -302,10 +393,14 @@ export class SaciSidebar extends PajeElement {
         } else {
           this.collapsedSections.add(id);
         }
-        section?.classList.toggle('is-collapsed', !collapsed);
+        section.classList.toggle('is-collapsed', !collapsed);
+        header.setAttribute('aria-expanded', String(collapsed));
+        saciState.set('collapsedSidebarSections', [...this.collapsedSections]);
       });
     });
 
+    this.listen(this.querySelector('#manage-tags'), 'click', () => globalEventBus.emit('saci:tags-panel'));
+    this.listen(this.querySelector('#manage-collections'), 'click', () => globalEventBus.emit('saci:collections-panel'));
     this.bindDropTargets(this.querySelectorAll('.saci-place[data-droppable]'));
 
     globalEventBus.on('saci:location-changed', ({ path }) => {
@@ -317,11 +412,21 @@ export class SaciSidebar extends PajeElement {
       this.refreshStatus();
     });
 
-    const developer=this.querySelector('#saci-developer'), system=this.querySelector('#saci-system');
-    developer.checked=localStorage.getItem('saci.developer')==='true';
-    system.hidden=!developer.checked;
-    developer.onchange=()=>{localStorage.setItem('saci.developer',String(developer.checked));system.hidden=!developer.checked;};
-    system.onclick=()=>{if(developer.checked)globalEventBus.emit('saci:navigate','@system');};
+    const developer = this.querySelector('#saci-developer');
+    const system = this.querySelector('#saci-system');
+    const updateSystemTree = () => {
+      system.hidden = !developer.checked;
+      system.replaceChildren();
+      if (developer.checked) {
+        system.append(this.renderSystemFolder({ path: '@system', name: '/ (somente leitura)' }, 0));
+      }
+    };
+    developer.checked = localStorage.getItem('saci.developer') === 'true';
+    developer.onchange = () => {
+      localStorage.setItem('saci.developer', String(developer.checked));
+      updateSystemTree();
+    };
+    updateSystemTree();
     this.querySelector('#saci-refresh-volumes').onclick=()=>this.refreshVolumes();
     this.refreshVolumes();
     this.refreshRemotes();
