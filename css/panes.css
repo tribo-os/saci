@@ -809,3 +809,45 @@ saci-file-pane {
   margin: 0;
   padding: var(--paje-space-2) var(--paje-space-4);
 }
+
+.saci-catalog-category {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--paje-space-3);
+  padding: var(--paje-space-2) var(--paje-space-4);
+  border-bottom: 1px solid var(--paje-color-border-subtle);
+}
+
+.saci-catalog-categories {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--paje-space-3);
+}
+
+.saci-catalog-category-card {
+  display: flex;
+  gap: var(--paje-space-3);
+  align-items: center;
+  padding: var(--paje-space-3);
+  border: 1px solid var(--paje-color-border-subtle);
+  border-radius: var(--paje-radius-md);
+  background: var(--saci-chrome);
+  color: var(--paje-color-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.saci-catalog-category-card:hover {
+  border-color: var(--paje-color-primary);
+}
+
+.saci-catalog-category-card :is(paje-symbol, small) {
+  color: var(--paje-color-text-muted);
+}
+
+.saci-catalog-category-card small {
+  display: block;
+  margin-top: var(--paje-space-1);
+}

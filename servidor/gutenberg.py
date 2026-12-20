@@ -1,17 +1,23 @@
 """Search Gutenberg metadata and save selected EPUBs in the user's library."""
 
 from base64 import b64encode
+from contextlib import closing
+import csv
+import gzip
 from functools import lru_cache
 import fcntl
-from io import BytesIO
+from io import BytesIO, TextIOWrapper
 import json
 import os
+from pathlib import Path
 import re
+import sqlite3
 import stat
+import time
 from typing import Literal
-from unicodedata import normalize
+from unicodedata import combining, normalize
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
@@ -23,6 +29,12 @@ LIBRARY = ('Books', 'Gutenberg')
 MAX_EPUB = 32 * 1024 * 1024
 PAGE_SIZE = 6
 COVER_SIZE = 512 * 1024
+CATALOG_URL = 'https://www.gutenberg.org/cache/epub/feeds/pg_catalog.csv.gz'
+CATALOG_MAX_BYTES = 12 * 1024 * 1024
+CATALOG_MAX_EXPANDED = 48 * 1024 * 1024
+CATALOG_REFRESH = 24 * 60 * 60
+CATALOG_RETRY = 60
+CATALOG_FILE = Path.home() / '.local/share/tribo/gutenberg.sqlite3'
 
 TOPIC_NAMES = {
     'math': 'mathematics', 'maths': 'mathematics', 'matematica': 'mathematics', 'mathematics': 'mathematics',
@@ -50,8 +62,8 @@ STARTER_BOOKS = (
 
 
 def search_words(value):
-    ascii_text = normalize('NFKD', value.casefold()).encode('ascii', 'ignore').decode()
-    return re.findall(r'[a-z0-9]+', ascii_text)
+    text = ''.join(char for char in normalize('NFKD', value.casefold()) if not combining(char))
+    return re.findall(r'[^\W_]+', text)
 
 
 def matches_query(book, query):
@@ -63,12 +75,12 @@ def matches_query(book, query):
     return all(term in content for term in terms)
 
 
-def local_page(books, page, *, source, offline=False):
+def local_page(books, page, *, source):
     last = max(1, (len(books) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, last)
     start = (page - 1) * PAGE_SIZE
     return dict(books=books[start:start + PAGE_SIZE], page=page, lastPage=last,
-                hasNext=page < last, source=source, offline=offline, total=len(books))
+                hasNext=page < last, source=source, total=len(books))
 
 
 
@@ -94,6 +106,114 @@ def fetch(url, limit, timeout=12):
     if len(data) > limit:
         raise HTTPException(413, 'A resposta do servidor de livros excedeu o limite.')
     return data
+
+
+def normalized(value):
+    return ' '.join(search_words(value))
+
+
+def catalog_rows(reader, categories):
+    for row in reader:
+        book_id = row['Text#'] or ''
+        if row['Type'] != 'Text' or not re.fullmatch(r'[1-9][0-9]{0,7}', book_id):
+            continue
+        title = ' '.join((row['Title'] or '').split())[:500]
+        author = (row['Authors'] or '')[:500]
+        subject = (row['Subjects'] or '').partition(';')[0][:300]
+        language = (row['Language'] or '').partition(';')[0].strip()[:16]
+        if not title:
+            continue
+        shelves = row['Bookshelves'] or ''
+        for shelf in shelves.split(';'):
+            prefix, separator, name = shelf.strip().partition(': ')
+            if separator and prefix.casefold() == 'category' and name:
+                categories.add((int(book_id), name))
+        yield (int(book_id), title, author, subject, language,
+               normalized(title), normalized(title + ' ' + author),
+               normalized((row['Subjects'] or '') + ' ' + shelves))
+
+
+def refresh_catalog(connection, now):
+    with connection:
+        connection.execute('UPDATE catalog_state SET attempted=? WHERE id=1', (now,))
+    compressed = fetch(CATALOG_URL, CATALOG_MAX_BYTES, timeout=7)
+    with gzip.GzipFile(fileobj=BytesIO(compressed)) as stream:
+        raw = stream.read(CATALOG_MAX_EXPANDED + 1)
+    if len(raw) > CATALOG_MAX_EXPANDED:
+        raise ValueError('Catálogo do Gutenberg acima do limite.')
+    with TextIOWrapper(BytesIO(raw), encoding='utf-8-sig', newline='') as stream:
+        reader = csv.DictReader(stream)
+        fields = {'Text#', 'Type', 'Title', 'Language', 'Authors', 'Subjects', 'Bookshelves'}
+        if not fields.issubset(reader.fieldnames or ()):
+            raise ValueError('Formato do catálogo do Gutenberg inválido.')
+        with connection:
+            categories = set()
+            connection.execute('DELETE FROM catalog_books')
+            connection.execute('DELETE FROM catalog_categories')
+            connection.executemany('INSERT INTO catalog_books VALUES (?,?,?,?,?,?,?,?)', catalog_rows(reader, categories))
+            connection.executemany('INSERT INTO catalog_categories VALUES (?,?)', categories)
+            if not connection.execute('SELECT 1 FROM catalog_books LIMIT 1').fetchone():
+                raise ValueError('O catálogo do Gutenberg veio vazio.')
+            connection.execute('UPDATE catalog_state SET refreshed=? WHERE id=1', (now,))
+
+
+def search_catalog(query, page, by_topic, category, categories_only):
+    CATALOG_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(CATALOG_FILE, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
+    os.close(fd)
+    with closing(sqlite3.connect(CATALOG_FILE, timeout=4)) as connection:
+        connection.row_factory = sqlite3.Row
+        with connection:
+            connection.execute('''
+                CREATE TABLE IF NOT EXISTS catalog_books (
+                    id INTEGER PRIMARY KEY, title TEXT, author TEXT, subject TEXT, language TEXT,
+                    title_terms TEXT, title_author_terms TEXT, topic_terms TEXT)''')
+            connection.execute('''
+                CREATE TABLE IF NOT EXISTS catalog_categories (
+                    book_id INTEGER NOT NULL, category TEXT NOT NULL, PRIMARY KEY(category,book_id))''')
+            connection.execute('CREATE TABLE IF NOT EXISTS catalog_state (id INTEGER PRIMARY KEY, refreshed INT, attempted INT)')
+            connection.execute('INSERT OR IGNORE INTO catalog_state VALUES (1,0,0)')
+        refreshed, attempted = connection.execute('SELECT refreshed,attempted FROM catalog_state WHERE id=1').fetchone()
+        now = int(time.time())
+        if now - refreshed >= CATALOG_REFRESH and now - attempted >= CATALOG_RETRY:
+            try:
+                refresh_catalog(connection, now)
+                refreshed = now
+            except (HTTPException, OSError, ValueError, AttributeError, EOFError, csv.Error) as error:
+                if isinstance(error, HTTPError):
+                    error.close()
+        if not refreshed:
+            raise HTTPException(503, 'Catálogo do Gutenberg indisponível. Tente novamente.')
+        stale = now - refreshed >= CATALOG_REFRESH
+        if categories_only:
+            groups = connection.execute('''
+                SELECT category AS name, count(*) AS total FROM catalog_categories
+                GROUP BY category ORDER BY category COLLATE NOCASE''')
+            return dict(source='categories', categories=[dict(group) for group in groups], stale=stale)
+        terms = search_words(query)[:24]
+        column = 'topic_terms' if by_topic else 'title_author_terms'
+        clauses = [f'instr({column}, ?) > 0' for _ in terms]
+        args = list(terms)
+        if category:
+            clauses.append('id IN (SELECT book_id FROM catalog_categories WHERE category=?)')
+            args.append(category)
+        if query.strip() and not terms:
+            clauses.append('0')
+        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+        total = connection.execute('SELECT count(*) FROM catalog_books' + where, args).fetchone()[0]
+        last = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+        page = min(page, last)
+        if terms and not by_topic:
+            order = 'instr(title_terms, ?) = 0, length(title), title_terms, id'
+            args.append(' '.join(terms))
+        else:
+            order = 'title_terms, id' if category else 'id'
+        books = connection.execute(
+            'SELECT id,title,author,subject,language FROM catalog_books' + where +
+            f' ORDER BY {order} LIMIT ? OFFSET ?', (*args, PAGE_SIZE, (page - 1) * PAGE_SIZE))
+        return dict(books=[dict(book) for book in books], page=page, lastPage=last, hasNext=page < last,
+                    source='catalog', total=total, byTopic=by_topic, stale=stale)
+
 
 
 def fetch_epub(book_id):
@@ -244,7 +364,8 @@ def router_for(directory):
 
     @router.get('/livros/gutenberg')
     def search(q: str = Query('', max_length=200), page: int = Query(1, ge=1), downloaded: bool = False,
-               mode: Literal['auto', 'title', 'topic'] = 'auto'):
+               mode: Literal['auto', 'title', 'topic'] = 'auto', starter_only: bool = False,
+               category: str = Query('', max_length=200), categories_only: bool = False):
         saved = saved_books()
         starter = {
             book_id: dict(id=book_id, title=title, author=author, subject=subject, language=language, keywords=keywords,
@@ -256,36 +377,17 @@ def router_for(directory):
             matches = sorted((book for book in copies if matches_query(book, q)), key=lambda book: book['title'].casefold())
             return local_page(matches, page, source='downloaded')
 
-        if len(q.strip()) < 2:
+        if starter_only:
             return local_page(list(starter.values()), page, source='starter')
 
-        local_books = {**saved, **starter}
-        local_matches = [book for book in local_books.values() if matches_query(book, q)]
-        subject = TOPIC_NAMES.get(' '.join(search_words(q)))
+        subject = TOPIC_NAMES.get(normalized(q))
         by_topic = mode == 'topic' or (mode == 'auto' and subject is not None)
-        params = dict(page=page, copyright='false', mime_type='application/epub+zip')
-        if by_topic:
-            params['topic'] = subject or q.strip()
-        else:
-            params['search'] = q.strip()
-        try:
-            data = json.loads(fetch('https://gutendex.com/books/?' + urlencode(params), 2 * 1024 * 1024, timeout=5))
-            books = []
-            for item in data['results']:
-                book_id = int(item['id'])
-                author = '; '.join(person['name'] for person in item['authors'])[:500]
-                books.append(starter.get(book_id) or dict(id=book_id, title=item['title'][:500], author=author,
-                             language=(item.get('languages') or [''])[0], path=saved.get(book_id, {}).get('path')))
-            if not books and local_matches:
-                return local_page(local_matches, page, source='local')
-            return dict(books=books, page=page, hasNext=bool(data['next']), total=data['count'],
-                        source='online', byTopic=by_topic)
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            if isinstance(error, HTTPError):
-                error.close()
-            if local_matches:
-                return local_page(local_matches, page, source='local', offline=True)
-            return local_page(list(starter.values()), page, source='starter', offline=True)
+        result = search_catalog((subject or q) if by_topic else q, page, by_topic, category, categories_only)
+        if categories_only:
+            return result
+        for book in result['books']:
+            book['path'] = saved.get(book['id'], {}).get('path')
+        return result
 
     @router.get('/livros/gutenberg/{book_id}/capa')
     def cover(book_id: int, local_only: bool = False):

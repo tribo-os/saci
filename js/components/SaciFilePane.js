@@ -36,7 +36,8 @@ export class SaciFilePane extends PajeElement {
     this.catalogPage = 1;
     this.catalogPaging = null;
     this.catalogTurn = null;
-    this.catalogDownloaded = false;
+    this.catalogSource = 'starter';
+    this.catalogCategory = '';
     this.catalogMode = 'auto';
     this.catalogBooks = [];
     this.loadSequence = 0;
@@ -100,7 +101,8 @@ export class SaciFilePane extends PajeElement {
     this.currentPath = raw.startsWith('saci:') ? raw : normalizePath(raw);
     this.searchQuery = '';
     this.catalogPage = 1;
-    this.catalogDownloaded = false;
+    this.catalogSource = 'starter';
+    this.catalogCategory = '';
     this.pendingSelection = null;
     this.selection.clear();
     this.anchorIndex = -1;
@@ -110,6 +112,10 @@ export class SaciFilePane extends PajeElement {
   setSearch(query) {
     if (query === this.searchQuery) return;
     this.searchQuery = query;
+    if (this.searchProvider === 'gutenberg' && query && (this.catalogSource === 'starter' ||
+        (this.catalogSource === 'categories' && !this.catalogCategory))) {
+      this.catalogSource = 'catalog';
+    }
     this.catalogPage = 1;
     this.selection.clear();
     this.anchorIndex = -1;
@@ -191,32 +197,54 @@ export class SaciFilePane extends PajeElement {
     }
   }
 
+  showCatalogCategory(category) {
+    this.catalogCategory = category;
+    this.searchQuery = '';
+    this.catalogPage = 1;
+    this.selection.clear();
+    this.focusPane();
+    this.reload();
+    this.querySelector('.saci-catalog-header h2')?.focus({ preventScroll: true });
+  }
+
   async loadBookCatalog(catalog, sequence, pageTurn) {
     const query = this.searchQuery;
-    const downloaded = this.catalogDownloaded;
+    const catalogSource = this.catalogSource;
+    const category = this.catalogCategory;
+    const showMode = catalogSource === 'catalog' || Boolean(category);
+    const staleNotice = '<p class="saci-catalog-status" role="status">Usando a última cópia do catálogo. A atualização está indisponível.</p>';
     this.catalogRequest = new AbortController();
     const { signal } = this.catalogRequest;
     if (!pageTurn) catalog.innerHTML = `
       <div class="saci-catalog-header">
         <h2 tabindex="-1">Projeto Gutenberg</h2>
-        <select class="saci-book-mode" aria-label="Pesquisar por" title="Pesquisar por" ${downloaded ? 'hidden' : ''}>
+        <select class="saci-book-mode" aria-label="Pesquisar por" title="Pesquisar por" ${showMode ? '' : 'hidden'}>
           <option value="auto">Busca automática</option>
           <option value="title">Título ou autor</option>
           <option value="topic">Assunto</option>
         </select>
         <div class="saci-segmented" role="group" aria-label="Exibir livros">
-          <button type="button" class="saci-segment${downloaded ? '' : ' is-active'}" aria-pressed="${!downloaded}">Acervo</button>
-          <button type="button" class="saci-segment${downloaded ? ' is-active' : ''}" aria-pressed="${downloaded}">Baixados</button>
+          ${[['catalog', 'Catálogo completo'], ['categories', 'Categorias'], ['starter', 'Seleção inicial'], ['downloaded', 'Baixados']].map(([source, label]) =>
+            `<button type="button" class="saci-segment${source === catalogSource ? ' is-active' : ''}"
+                     aria-pressed="${source === catalogSource}" data-catalog-source="${source}">${label}</button>`).join('')}
         </div>
       </div>
+      ${category ? `<div class="saci-catalog-category">
+        <button type="button" class="saci-pill-btn" data-category-back>
+          <paje-symbol name="back" size="16" aria-hidden="true"></paje-symbol> Todas as categorias
+        </button>
+        <strong>${escapeHtml(category)}</strong>
+      </div>` : ''}
       <p class="saci-catalog-status saci-catalog-page-status" role="status" hidden></p>
       <div class="saci-catalog-results">
-        <p class="saci-catalog-status" role="status">Carregando livros…</p>
+        <p class="saci-catalog-status" role="status">${catalogSource === 'catalog' ? 'Consultando o catálogo do Gutenberg…' : 'Carregando livros…'}</p>
       </div>
       <nav class="saci-book-pages" aria-label="Páginas de livros" hidden></nav>
     `;
     const mode = catalog.querySelector('.saci-book-mode');
     mode.value = this.catalogMode;
+    const back = catalog.querySelector('[data-category-back]');
+    if (back) back.onclick = () => this.showCatalogCategory('');
     mode.onchange = () => {
       this.catalogMode = mode.value;
       this.catalogPage = 1;
@@ -229,20 +257,39 @@ export class SaciFilePane extends PajeElement {
     pageStatus.hidden = !pageTurn;
     pageStatus.textContent = pageTurn ? `Carregando página ${pageTurn.page}…` : '';
     results.setAttribute('aria-busy', 'true');
-    catalog.querySelectorAll('.saci-segment').forEach((button, index) => {
+    catalog.querySelectorAll('[data-catalog-source]').forEach(button => {
       button.onclick = () => {
-        const next = index === 1;
-        if (next === this.catalogDownloaded) return;
-        this.catalogDownloaded = next;
+        const next = button.dataset.catalogSource;
+        if (next === this.catalogSource && !this.catalogCategory) return;
+        this.catalogSource = next;
+        this.catalogCategory = '';
+        if (next === 'starter' || next === 'categories') this.searchQuery = '';
         this.catalogPage = 1;
+        this.selection.clear();
+        this.focusPane();
         this.reload();
-        catalog.querySelectorAll('.saci-segment')[index]?.focus();
+        catalog.querySelector(`[data-catalog-source="${next}"]`)?.focus();
       };
     });
     try {
-      const { books, hasNext, page, lastPage, source, offline, total, byTopic } =
-        await gutenbergBooks(query, pageTurn?.page ?? this.catalogPage, downloaded, this.catalogMode, signal);
+      const { books, hasNext, page, lastPage, source, stale, total, byTopic, categories } =
+        await gutenbergBooks(query, pageTurn?.page ?? this.catalogPage, catalogSource, this.catalogMode, category, signal);
       if (sequence !== this.loadSequence) return;
+      if (source === 'categories') {
+        results.innerHTML = `
+          ${stale ? staleNotice : ''}
+          <div class="saci-catalog-categories">
+            ${categories.map(({ name, total }, index) => `
+              <button type="button" class="saci-catalog-category-card" data-category-index="${index}">
+                <paje-symbol name="document" size="22" aria-hidden="true"></paje-symbol>
+                <span><strong>${escapeHtml(name)}</strong><small>${pluralize(total, 'livro', 'livros')}</small></span>
+              </button>`).join('')}
+          </div>`;
+        results.querySelectorAll('[data-category-index]').forEach(button => {
+          button.onclick = () => this.showCatalogCategory(categories[Number(button.dataset.categoryIndex)].name);
+        });
+        return;
+      }
       if (pageTurn && (page !== pageTurn.page || source !== this.catalogPaging?.source)) {
         throw new Error(`Não foi possível carregar a página ${pageTurn.page}. Tente novamente.`);
       }
@@ -258,15 +305,15 @@ export class SaciFilePane extends PajeElement {
       }));
       const status = {
         starter: 'Seleção inicial',
-        local: 'Resultados no acervo local',
-        online: byTopic ? 'Resultados por assunto' : 'Resultados por título ou autor',
+        catalog: query ? (byTopic ? 'Resultados por assunto' : 'Resultados por título ou autor') : category ? 'Livros da categoria' : 'Catálogo completo',
         downloaded: 'Baixados'
       }[source];
+      const term = query && source !== 'starter' ? ` para “${escapeHtml(query)}”` : '';
       const languages = { pt: 'Português', en: 'Inglês', fr: 'Francês', es: 'Espanhol', de: 'Alemão', it: 'Italiano' };
       results.innerHTML = `
-        <p class="saci-catalog-status" role="status">${status} · ${pluralize(total, 'livro', 'livros')}</p>
-        ${offline ? '<p class="saci-catalog-status" role="status">Busca online indisponível no momento.</p>' : ''}
-        ${!books.length ? `<p class="saci-catalog-status" role="status">${downloaded && !query
+        <p class="saci-catalog-status" role="status">${status}${term} · ${pluralize(total, 'livro', 'livros')}</p>
+        ${stale ? staleNotice : ''}
+        ${!books.length ? `<p class="saci-catalog-status" role="status">${source === 'downloaded' && !query
           ? 'Seus EPUBs baixados aparecem aqui.' : 'Nenhum livro encontrado.'}</p>` : ''}
         <div class="saci-book-cards">
           ${books.map((book, index) => {
@@ -325,6 +372,14 @@ export class SaciFilePane extends PajeElement {
         const status = results.firstElementChild;
         status.setAttribute('role', 'alert');
         status.textContent = error.message;
+        if (catalogSource === 'catalog' || catalogSource === 'categories') {
+          const retry = document.createElement('button');
+          retry.type = 'button';
+          retry.className = 'saci-pill-btn';
+          retry.textContent = 'Tentar novamente';
+          retry.onclick = () => this.reload();
+          results.append(retry);
+        }
       }
     } finally {
       if (sequence === this.loadSequence) results.removeAttribute('aria-busy');
