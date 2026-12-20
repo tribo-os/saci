@@ -2,6 +2,7 @@
 from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
 from contextlib import contextmanager
+from io import BytesIO
 from datetime import datetime
 import json
 import os
@@ -35,7 +36,7 @@ class Rectangle(BaseModel):
 
 class Layer(BaseModel):
     id: str = Field(pattern='^[0-9a-f]{32}$')
-    kind: str = Field(pattern='^(desktop|region|crop|window|camera)$')
+    kind: str = Field(pattern='^(desktop|region|crop|window|frame|camera)$')
     source: str = Field(default='', max_length=160)
     region: Rectangle | None = None
     left: int = Field(default=0, ge=0, le=999)
@@ -263,41 +264,109 @@ ENCODER = ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
            '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1']
 
 
+def screen_bounds(rectangles, size):
+    screen_w, screen_h = size
+    clipped = []
+    for rect in rectangles:
+        width = min(rect.width, screen_w - rect.x)
+        height = min(rect.height, screen_h - rect.y)
+        if width < 32 or height < 32:
+            raise HTTPException(422, 'Uma fonte está fora da área Xorg visível.')
+        clipped.append(Rectangle(x=rect.x, y=rect.y, width=width & ~1, height=height & ~1))
+    left = min(rect.x for rect in clipped) & ~1
+    top = min(rect.y for rect in clipped) & ~1
+    right = min(screen_w & ~1, (max(rect.x + rect.width for rect in clipped) + 1) & ~1)
+    bottom = min(screen_h & ~1, (max(rect.y + rect.height for rect in clipped) + 1) & ~1)
+    return Rectangle(x=left, y=top, width=right-left, height=bottom-top), clipped
+
+
+class PreviewSource(Rectangle):
+    id: str = Field(pattern='^[0-9a-f]{32}$')
+
+
+class PreviewBatch(BaseModel):
+    sources: list[PreviewSource] = Field(min_length=1, max_length=8)
+
+
+@router.post('/previas')
+def preview_batch(request: Request, batch: PreviewBatch):
+    """Read the Xorg viewport once, even when several screen regions are showing."""
+    authorize(request)
+    from PIL import Image
+    session = xorg_session()
+    bounds, rectangles = screen_bounds(batch.sources, session[1])
+    command, env, _ = capture_input(bounds, preview=True, session=session)
+    try:
+        frame = subprocess.run(command + ['-frames:v', '1', '-c:v', 'png', '-threads', '1',
+                                           '-f', 'image2pipe', 'pipe:1'], env=env,
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=True)
+        output = {}
+        with Image.open(BytesIO(frame.stdout)) as screen:
+            for source, rect in zip(batch.sources, rectangles, strict=True):
+                x, y = rect.x - bounds.x, rect.y - bounds.y
+                tile = screen.crop((x, y, x + rect.width, y + rect.height)).convert('RGB')
+                tile.thumbnail((480, 480))
+                image = BytesIO()
+                tile.save(image, format='JPEG', quality=70)
+                output[source.id] = b64encode(image.getvalue()).decode('ascii')
+        return {'frames': output}
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.decode(errors='replace').strip().splitlines()
+        raise HTTPException(503, detail[-1][:300] if detail else 'O FFmpeg não retornou a prévia.') from exc
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(503, 'A prévia do Xorg não respondeu.') from exc
+
+
 def composition_command(scene, readers):
     executable = shutil.which('ffmpeg')
     if not executable:
         raise HTTPException(503, 'Instale o FFmpeg em Componentes da Loja.')
-    needs_screen = any(layer.kind in {'desktop', 'region', 'crop'} for layer in scene.layers)
-    session = xorg_session() if needs_screen else None
+    screen_layers = [layer for layer in scene.layers if layer.kind in {'desktop', 'region', 'crop'}]
+    session = xorg_session() if screen_layers else None
     env = session[0] if session else os.environ.copy()
     width, height = (1080, 1920) if scene.format == 'portrait' else (1920, 1080)
     cmd = [executable, '-hide_banner', '-loglevel', 'error', '-nostats',
            '-filter_threads', '1', '-filter_complex_threads', '1',
            '-re', '-f', 'lavfi', '-i', f'color=black:size={width}x{height}:rate=30']
     filters = ['[0:v]setpts=PTS-STARTPTS[base0]']
+    source_map = {}
+    inputs = 1
+    if screen_layers:
+        if any(layer.region is None for layer in screen_layers):
+            raise HTTPException(422, 'Uma área da cena não foi selecionada.')
+        bounds, rectangles = screen_bounds([layer.region for layer in screen_layers], session[1])
+        screen, _, _ = capture_input(bounds, session=session)
+        cmd += screen[screen.index('-thread_queue_size'):]
+        inputs += 1
+        if len(screen_layers) > 1:
+            names = ''.join(f'[screen{index}]' for index in range(len(screen_layers)))
+            filters.append(f'[1:v]split={len(screen_layers)}{names}')
+        for index, (layer, rect) in enumerate(zip(screen_layers, rectangles, strict=True)):
+            source = '[1:v]' if len(screen_layers) == 1 else f'[screen{index}]'
+            source_map[layer.id] = (source, f'crop={rect.width}:{rect.height}:{rect.x-bounds.x}:{rect.y-bounds.y},')
     for index, layer in enumerate(scene.layers, 1):
         left = min(layer.left, 1000 - layer.w) * width // 1000
         top = min(layer.top, 1000 - layer.h) * height // 1000
         w = (layer.w * width // 1000) & ~1
         h = (layer.h * height // 1000) & ~1
-        if layer.id in readers:
-            cmd += browser_input(readers[layer.id])
-        elif layer.kind == 'camera':
-            if layer.source not in devices(r'video[0-9]+'):
-                raise HTTPException(422, 'Uma câmera da cena está indisponível.')
-            cmd += ['-thread_queue_size', '8', '-f', 'v4l2', '-i', '/dev/' + layer.source]
+        if layer.id in source_map:
+            video, crop = source_map[layer.id]
         else:
-            if not layer.region or layer.kind not in {'desktop', 'region', 'crop'}:
+            video, crop = f'[{inputs}:v]', ''
+            inputs += 1
+            if layer.id in readers:
+                cmd += browser_input(readers[layer.id])
+            elif layer.kind == 'camera' and layer.source in devices(r'video[0-9]+'):
+                cmd += ['-thread_queue_size', '8', '-f', 'v4l2', '-i', '/dev/' + layer.source]
+            else:
                 raise HTTPException(422, 'Uma fonte da cena não está conectada.')
-            screen, _, _ = capture_input(layer.region, session=session)
-            cmd += screen[screen.index('-thread_queue_size'):]
-        filters.append(f'[{index}:v]setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease:'
+        filters.append(f'{video}{crop}setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease:'
                        f'force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[layer{index}]')
         filters.append(f'[base{index - 1}][layer{index}]overlay={left}:{top}:eof_action=pass[base{index}]')
     cmd += audio_input(scene.audio)
     cmd += ['-filter_complex', ';'.join(filters), '-map', f'[base{len(scene.layers)}]']
     if scene.audio:
-        cmd += ['-map', f'{len(scene.layers) + 1}:a', '-af', f'volume={scene.volume / 100}', '-c:a', 'aac']
+        cmd += ['-map', f'{inputs}:a', '-af', f'volume={scene.volume / 100}', '-c:a', 'aac']
     return cmd + ENCODER, env
 
 
@@ -475,7 +544,7 @@ def start(request: Request, capture: Capture | Composition):
             group = isinstance(capture, Composition)
             if group and len({layer.id for layer in capture.layers}) != len(capture.layers):
                 raise HTTPException(422, 'Cada fonte da cena precisa de uma identidade única.')
-            keys = ([layer.id for layer in capture.layers if layer.kind == 'window'
+            keys = ([layer.id for layer in capture.layers if layer.kind in {'window', 'frame'}
                      or (layer.kind == 'camera' and layer.source == 'browser')]
                     if group else ['legacy'] if capture.camera == 'browser' else [])
             pipes = {}
