@@ -19,9 +19,10 @@ from pydantic import BaseModel, Field
 from fastapi import APIRouter, HTTPException
 
 router = APIRouter()
-from servidor import associacoes, busca, gutenberg, leitor, remotos
+from servidor import associacoes, busca, desktop_dock, gutenberg, leitor, remotos
 router.include_router(remotos.router)
 router.include_router(associacoes.router)
+router.include_router(desktop_dock.router)
 router.include_router(leitor.router)
 ACCOUNT = pwd.getpwuid(os.geteuid())
 HOME = Path(ACCOUNT.pw_dir)
