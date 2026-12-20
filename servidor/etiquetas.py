@@ -214,7 +214,7 @@ def decorate(c, rows):
 
 
 @router.get('/etiquetas/buscar')
-def search(all_of: str='', any_of: str='', exclude: str=''):
+def search(all_of: str='', any_of: str='', exclude: str='', path: str=''):
     clauses, args = [], []
     for field, kind in [(all_of,'all'),(any_of,'any'),(exclude,'except')]:
         if not field:
@@ -227,8 +227,11 @@ def search(all_of: str='', any_of: str='', exclude: str=''):
         args.extend(sorted(keys))
     if not clauses:
         return []
+    scope = ' WHERE substr(path, 1, ?) = ?' if path else ''
+    prefix = path + '/'
+    params = (len(prefix), prefix, *args) if path else tuple(args)
     with lock, database().begin() as c:
-        paths = c.exec_driver_sql('SELECT path FROM links GROUP BY path HAVING '+' AND '.join(clauses)+' ORDER BY path',tuple(args))
+        paths = c.exec_driver_sql('SELECT path FROM links'+scope+' GROUP BY path HAVING '+' AND '.join(clauses)+' ORDER BY path',params)
         rows = []
         for path in paths.scalars():
             try:

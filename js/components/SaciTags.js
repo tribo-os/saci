@@ -55,9 +55,7 @@ class SaciTags extends HTMLElement {
   }
   filter(value){
     this.hidden=true;
-    const input=document.querySelector('#saci-search-input');
-    input.value=value?'tag:'+value:'';
-    input.dispatchEvent(new Event('input',{bubbles:true}));
+    bus.emit('saci:tag-search',value?'tag:'+value:'');
   }
   async open(entry, view = entry ? 'apply' : 'tag'){
     this.entry=entry;

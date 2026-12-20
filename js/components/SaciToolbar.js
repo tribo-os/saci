@@ -11,6 +11,7 @@ import { SaciContextMenu } from './SaciContextMenu.js';
 import { saciState } from '../services/SaciState.js';
 import { workspaceFS, normalizePath } from '../services/WorkspaceFS.js';
 import { escapeHtml } from '../services/Formatters.js';
+import { GUTENBERG_PATH } from '../services/BookCatalog.js';
 
 const VIEW_MODES = [
   { id: 'grid', icon: 'view-grid', label: 'Ícones', shortcut: 'Ctrl+1' },
@@ -61,12 +62,12 @@ export class SaciToolbar extends PajeElement {
           </button>
         </div>
 
-        <div class="saci-search">
-          <paje-symbol name="search" size="15"></paje-symbol>
-          <input type="search" id="saci-search-input" placeholder="Buscar ou tag:FBX…"
-                 autocomplete="off" spellcheck="false" aria-label="Buscar arquivos" />
-          <button type="button" class="saci-search-clear" id="btn-clear-search" hidden title="Limpar busca">✕</button>
-        </div>
+        <form class="saci-search" role="search">
+          <label for="saci-search-input" title="Buscar"><paje-symbol name="search" size="15" aria-hidden="true"></paje-symbol></label>
+          <input type="search" id="saci-search-input" placeholder="Buscar nesta pasta"
+                 autocomplete="off" spellcheck="false" maxlength="200" aria-label="Buscar nesta pasta" />
+          <button type="button" class="saci-search-clear" id="btn-clear-search" hidden aria-label="Limpar busca" title="Limpar busca">✕</button>
+        </form>
 
         <div class="saci-toolbar-group">
           <button type="button" class="saci-pill-btn is-primary" id="btn-new" title="Criar novo item">
@@ -111,12 +112,15 @@ export class SaciToolbar extends PajeElement {
     const container = this.querySelector('#saci-crumbs');
     if (!container || this.editingPath) return;
 
-    const segments = normalizePath(this.currentPath).split('/').filter(Boolean);
     const crumbs = [{ label: workspaceFS.rootLabel, path: '' }];
-
-    segments.forEach((segment, index) => {
-      crumbs.push({ label: segment === '.Trash' ? 'Lixeira' : segment==='@remote'?'Discos remotos':index===1&&segments[0]==='@remote'?remoteLabel(segment):segment, path: segments.slice(0, index + 1).join('/') });
-    });
+    if (this.currentPath === GUTENBERG_PATH) {
+      crumbs.push({ label: 'Livros', path: 'Books' }, { label: 'Projeto Gutenberg', path: GUTENBERG_PATH });
+    } else {
+      const segments = normalizePath(this.currentPath).split('/').filter(Boolean);
+      segments.forEach((segment, index) => {
+        crumbs.push({ label: segment === 'Books' && index === 0 ? 'Livros' : segment === '.Trash' ? 'Lixeira' : segment==='@remote'?'Discos remotos':index===1&&segments[0]==='@remote'?remoteLabel(segment):segment, path: segments.slice(0, index + 1).join('/') });
+      });
+    }
 
     container.innerHTML = crumbs.map((crumb, index) => `
       ${index > 0 ? '<span class="saci-crumb-sep">›</span>' : ''}
@@ -285,33 +289,54 @@ export class SaciToolbar extends PajeElement {
       if (!event.target.closest('.saci-crumb')) this.enterPathEdit();
     });
 
-    // Busca com debounce curto para não recarregar a cada tecla.
     const searchInput = this.querySelector('#saci-search-input');
     const clearButton = this.querySelector('#btn-clear-search');
-    let debounce = null;
+    let debounce, context;
+    const submitSearch = () => {
+      clearTimeout(debounce);
+      if (context) globalEventBus.emit('saci:search', { ...context, query: searchInput.value.trim() });
+    };
+    const clearSearch = () => {
+      searchInput.value = '';
+      clearButton.hidden = true;
+      submitSearch();
+    };
 
     this.listen(searchInput, 'input', () => {
       clearButton.hidden = !searchInput.value;
       clearTimeout(debounce);
-      debounce = setTimeout(() => {
-        globalEventBus.emit('saci:search', searchInput.value.trim());
-      }, 160);
+      debounce = setTimeout(submitSearch, context?.provider === 'gutenberg' ? 450 : 160);
     });
-
-    this.listen(searchInput, 'keydown', (event) => {
+    this.listen(searchInput.form, 'submit', event => {
+      event.preventDefault();
+      submitSearch();
+    });
+    this.listen(searchInput, 'keydown', event => {
       if (event.key === 'Escape') {
-        searchInput.value = '';
-        clearButton.hidden = true;
-        globalEventBus.emit('saci:search', '');
+        event.preventDefault();
+        clearSearch();
         searchInput.blur();
       }
     });
-
     this.listen(clearButton, 'click', () => {
-      searchInput.value = '';
-      clearButton.hidden = true;
-      globalEventBus.emit('saci:search', '');
+      clearSearch();
       searchInput.focus();
+    });
+
+    globalEventBus.on('saci:search-context', next => {
+      if (context?.paneId === next.paneId && context.path === next.path &&
+          context.provider === next.provider && context.query === next.query) return;
+      clearTimeout(debounce);
+      context = next;
+      const label = context.provider === 'gutenberg' ? 'Buscar no Projeto Gutenberg'
+        : context.path.startsWith('saci:') || context.path === '.Trash' ? 'Buscar nestes itens'
+        : context.path === 'Books' ? 'Buscar nos livros locais' : 'Buscar nesta pasta';
+      searchInput.placeholder = label;
+      searchInput.setAttribute('aria-label', label);
+      this.querySelector('.saci-search').title = context.provider === 'gutenberg'
+        ? 'Buscar por título ou autor' : 'Buscar por nome ou use tag: para filtrar por etiqueta';
+      searchInput.value = context.query;
+      clearButton.hidden = !searchInput.value;
     });
 
     globalEventBus.on('saci:focus-search', () => {
@@ -322,10 +347,6 @@ export class SaciToolbar extends PajeElement {
     globalEventBus.on('saci:focus-path', () => this.enterPathEdit());
 
     globalEventBus.on('saci:location-changed', ({ path, canBack, canForward }) => {
-      if (path !== this.currentPath && searchInput.value) {
-        searchInput.value = '';
-        clearButton.hidden = true;
-      }
       this.currentPath = path;
       this.canBack = canBack;
       this.canForward = canForward;

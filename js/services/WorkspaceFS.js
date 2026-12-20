@@ -742,27 +742,36 @@ class PajeWorkspace {
   }
   stat(path) { return request('item',path); }
   async exists(path) { try { await this.stat(path); return true; } catch {return false;} }
-  async search(query,path) {
-    const terms=String(query).trim();
-    if(terms.toLowerCase().startsWith('tag:')){
-      const params=new URLSearchParams();
-      const groups={all_of:[],any_of:[],exclude:[]};
-      for(const part of terms.slice(4).split(',').map(x=>x.trim()).filter(Boolean)){
-        const key=part.startsWith('-')?'exclude':part.startsWith('|')?'any_of':'all_of';
-        groups[key].push(key==='all_of'?part:part.slice(1));
+  async search(query, path = '', options = {}) {
+    const terms = String(query).trim();
+    if (terms.toLowerCase().startsWith('tag:')) {
+      const params = new URLSearchParams();
+      const groups = { all_of: [], any_of: [], exclude: [] };
+      for (const part of terms.slice(4).split(',').map(x => x.trim()).filter(Boolean)) {
+        const key = part.startsWith('-') ? 'exclude' : part.startsWith('|') ? 'any_of' : 'all_of';
+        groups[key].push(key === 'all_of' ? part : part.slice(1));
       }
-      for(const [key,names] of Object.entries(groups))if(names.length)params.set(key,names.join(','));
-      if(!path.startsWith('@')){
-        try{
-          const matches=await request('etiquetas/buscar?'+params);
-          if(matches.length||groups.any_of.length||groups.exclude.length)return matches;
+      for (const [key, names] of Object.entries(groups)) {
+        if (names.length) params.set(key, names.join(','));
+      }
+      const hasTag = (row, tag) => (row.tags || []).some(item => item.toLocaleLowerCase() === tag.toLocaleLowerCase());
+      const matches = row => groups.all_of.every(tag => hasTag(row, tag))
+        && (!groups.any_of.length || groups.any_of.some(tag => hasTag(row, tag)))
+        && groups.exclude.every(tag => !hasTag(row, tag));
+
+      if (!path.startsWith('@') && path !== '.Trash') {
+        try {
+          const rows = await request('etiquetas/buscar?' + params, path);
+          if (rows.length || groups.any_of.length || groups.exclude.length) {
+            return rows.filter(row => !path || row.path.startsWith(path + '/'));
+          }
+        } catch (error) {
+          if (error.status !== 404) throw error;
         }
-        catch(error){if(error.status!==404)throw error;}
       }
-      const rows=await this.list(path);
-      return rows.filter(row=>groups.all_of.every(tag=>(row.tags||[]).some(t=>t.toLocaleLowerCase()===tag.toLocaleLowerCase())));
+      return (await this.list(path, options)).filter(matches);
     }
-    return this.list(path,{filter:query});
+    return this.list(path, { ...options, filter: terms });
   }
   collections(){return request('etiquetas/colecoes');}
   saveCollection(data){return request('etiquetas/colecoes','',data);}

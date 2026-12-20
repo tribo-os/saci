@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from fastapi import APIRouter, HTTPException
 
 router = APIRouter()
-from servidor import remotos
+from servidor import gutenberg, remotos
 router.include_router(remotos.router)
 ACCOUNT = pwd.getpwuid(os.geteuid())
 WORKSPACE = str(Path(ACCOUNT.pw_dir).parent/'Workspace' if Path(ACCOUNT.pw_dir).name == 'system' else Path(ACCOUNT.pw_dir)/'pajeWorkspace')
@@ -124,6 +124,9 @@ def directory(names):
         raise HTTPException(409 if exc.errno in (errno.ELOOP,errno.ENOTEMPTY) else 400, exc.strerror) from exc
     finally:
         os.close(fd)
+
+router.include_router(gutenberg.router_for(directory))
+
 
 # Contract consumed by ProjectTypes.js and the details panel.
 PROJECT_MARKERS = frozenset("""

@@ -628,3 +628,92 @@ saci-file-pane {
 .saci-showcase .saci-tile-name,.saci-showcase .saci-tile-meta{padding:0 3px;width:100%;text-align:left;max-width:100%}
 .saci-showcase .saci-tile-name{margin-top:6px;font-weight:600}
 .saci-showcase.Books .saci-tile-thumb .saci-thumb-img { object-fit: contain; }
+
+
+.saci-library-tabs {
+  display: flex;
+  gap: var(--paje-space-1);
+  padding: var(--paje-space-2) var(--paje-space-3) 0;
+  border-bottom: 1px solid var(--paje-color-border-subtle);
+}
+
+.saci-library-tabs[hidden],
+.saci-pane-body[hidden] {
+  display: none;
+}
+
+.saci-library-tabs button {
+  padding: var(--paje-space-2) var(--paje-space-3);
+  border-bottom: 2px solid transparent;
+  border-radius: var(--paje-radius-sm) var(--paje-radius-sm) 0 0;
+  color: var(--paje-color-text-muted);
+  font-size: var(--saci-ui-size);
+}
+
+.saci-library-tabs button:focus-visible {
+  outline: 2px solid var(--paje-color-primary);
+  outline-offset: -2px;
+}
+
+.saci-library-tabs button:hover {
+  background: var(--saci-hover);
+}
+
+.saci-library-tabs button[aria-pressed="true"] {
+  border-color: var(--paje-color-primary);
+  color: var(--paje-color-text);
+  background: var(--saci-tint);
+}
+
+.saci-book-catalog {
+  padding: var(--paje-space-4);
+}
+
+.saci-book-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 168px), 1fr));
+  gap: var(--paje-space-3);
+}
+
+.saci-book-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--paje-space-2);
+  padding: var(--paje-space-3);
+  overflow-wrap: anywhere;
+  border: 1px solid var(--paje-color-border-subtle);
+  border-radius: var(--paje-radius-md);
+  background: var(--saci-sunken);
+}
+
+.saci-book-card paje-symbol {
+  color: var(--paje-color-primary);
+}
+
+.saci-book-card span,
+.saci-catalog-status,
+.saci-book-pages {
+  font-size: var(--saci-ui-size-sm);
+  color: var(--paje-color-text-muted);
+}
+
+.saci-catalog-status {
+  margin-bottom: var(--paje-space-3);
+}
+
+.saci-book-card button {
+  margin-top: auto;
+}
+
+.saci-book-pages {
+  display: flex;
+  align-items: center;
+  gap: var(--paje-space-2);
+  margin-top: var(--paje-space-4);
+}
+
+.saci-catalog-error {
+  color: var(--paje-color-danger);
+  margin-top: var(--paje-space-3);
+}

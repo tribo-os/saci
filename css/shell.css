@@ -329,7 +329,9 @@ saci-toolbar {
 /* ---------------------------------- busca ---------------------------------- */
 
 .saci-search {
-  flex: 0 1 240px;
+  flex: 0 1 255px;
+  min-width: 115px;
+  margin: 0;
   display: flex;
   align-items: center;
   gap: var(--paje-space-2);
@@ -347,20 +349,31 @@ saci-toolbar {
   box-shadow: 0 0 0 3px rgba(230, 126, 34, 0.14);
 }
 
-.saci-search input {
+.saci-search label {
+  flex: none;
+  display: grid;
+  place-items: center;
+  cursor: text;
+}
+
+.saci-search #saci-search-input {
+  appearance: none;
   flex: 1;
   min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
   font-size: var(--saci-ui-size);
   color: var(--paje-color-text);
   background: transparent;
-}
-
-.saci-search input::-webkit-search-cancel-button {
-  display: none;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
 }
 
 .saci-search-clear {
-  width: 20px;
+  flex: 0 0 20px;
   height: 20px;
   border-radius: var(--paje-radius-full);
   font-size: 10px;

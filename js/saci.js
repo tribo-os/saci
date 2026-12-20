@@ -33,6 +33,7 @@ globalEventBus.on('saci:fs-changed',()=>{
  if(parent!==window) parent.postMessage({type:'paje:trash-changed'},'*');
 });
 import { workspaceFS, normalizePath, parentOf, basenameOf } from './services/WorkspaceFS.js';
+import { GUTENBERG_PATH } from './services/BookCatalog.js';
 import { pluralize } from './services/Formatters.js';
 
 import '../../../paje-ui/js/components/PajeSymbol.js';
@@ -53,12 +54,14 @@ import './components/SaciShortcuts.js';
 const VIRTUAL_TITLES = {
   'saci:recent': 'Recentes',
   'saci:starred': 'Favoritos',
+  [GUTENBERG_PATH]: 'Projeto Gutenberg',
   '.Trash': 'Lixeira'
 };
 
 const VIRTUAL_ICONS = {
   'saci:recent': 'clock',
   'saci:starred': 'star',
+  [GUTENBERG_PATH]: 'document',
   '.Trash': 'trash'
 };
 
@@ -158,12 +161,12 @@ export class SaciApp {
     if (record) history.push(target);
 
     const pane = this.pane(paneId);
-    if (pane) await pane.setPath(target);
-
+    const loading = pane?.setPath(target);
     if (paneId === this.activePaneId) {
       this.syncActiveTab(target);
       this.syncLocation();
     }
+    await loading;
   }
 
   syncLocation() {
@@ -174,6 +177,15 @@ export class SaciApp {
       canBack: history.canBack,
       canForward: history.canForward
     });
+    const pane = this.activePane;
+    if (pane) {
+      globalEventBus.emit('saci:search-context', {
+        paneId: this.activePaneId,
+        path: pane.currentPath,
+        provider: pane.searchProvider,
+        query: pane.searchQuery
+      });
+    }
   }
 
   bindNavigation() {
@@ -197,6 +209,7 @@ export class SaciApp {
 
     globalEventBus.on('saci:navigate-up', () => {
       const path = this.currentPath;
+      if (path === GUTENBERG_PATH) return this.navigate('Books');
       if (String(path).startsWith('saci:')) return this.navigate('');
       if (normalizePath(path) === '') return;
       this.navigate(parentOf(path));
@@ -209,11 +222,18 @@ export class SaciApp {
       this.syncLocation();
     });
 
-    globalEventBus.on('saci:search', (query) => {
+    globalEventBus.on('saci:search', ({ paneId, path, provider, query }) => {
+      const pane = this.pane(paneId);
+      if (paneId !== this.activePaneId || !pane || pane.currentPath !== path || pane.searchProvider !== provider) return;
+      pane.setSearch(query);
+    });
+
+    globalEventBus.on('saci:tag-search', (query) => {
       const pane = this.activePane;
       if (!pane) return;
-      pane.searchQuery = query;
-      pane.reload();
+      if (pane.searchProvider === 'gutenberg') this.navigate('Books');
+      pane.setSearch(query);
+      this.syncLocation();
     });
 
     const openFile = async entry => {
@@ -367,6 +387,7 @@ export class SaciApp {
   /** Caminho onde novos itens são criados (nunca em locais virtuais). */
   targetFolder() {
     const path = this.currentPath;
+    if (path === GUTENBERG_PATH) return 'Books';
     return String(path).startsWith('saci:') || path === '.Trash' ? '' : path;
   }
 
