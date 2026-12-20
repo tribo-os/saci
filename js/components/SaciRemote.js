@@ -1,4 +1,5 @@
 import { escapeHtml } from '../services/Formatters.js';
+import { getTriboSelectModal } from '/paje-ui/js/components/TriboSelect.js';
 const API='http://127.0.0.1:8000/api/apps/service-workspace.files/remotos';
 const PROVIDERS=[
  ['s3','Amazon S3 / compatível','package'],['sftp','SFTP / SSH','terminal'],['smb','SMB / Windows','desktop'],
@@ -16,6 +17,36 @@ export async function remoteRequest(path='',method='GET',body=null){
  const data=await r.json();if(Array.isArray(data.connections))for(const c of data.connections)connectionNames.set(c.id,c.name);if(data.id&&data.name)connectionNames.set(data.id,data.name);if(!r.ok)throw new Error(typeof data.detail==='string'?data.detail:'Não foi possível acessar a conexão.');return data;
 }
 const field=(name,label,type='text',value='',extra='')=>'<label class="paje-label">'+escapeHtml(label)+'<input class="paje-input" name="'+name+'" type="'+type+'" value="'+escapeHtml(value)+'" '+extra+'></label>';
+function mountProtocolPicker(connectionDialog) {
+  const picker = getTriboSelectModal();
+  const layer = document.createElement('dialog');
+  layer.className = 'saci-protocol-layer';
+  layer.setAttribute('aria-label', 'Protocolo ou serviço');
+  document.body.append(layer);
+  layer.append(picker);
+
+  const observer = new MutationObserver(() => {
+    if (picker.hasAttribute('open')) {
+      if (connectionDialog.open && !layer.open) layer.showModal();
+    } else if (layer.open) {
+      layer.close();
+    }
+  });
+  observer.observe(picker, {attributes: true, attributeFilter: ['open']});
+
+  layer.addEventListener('cancel', event => {
+    event.preventDefault();
+    picker.close();
+  });
+  connectionDialog.addEventListener('close', () => {
+    observer.disconnect();
+    picker.close();
+    if (layer.open) layer.close();
+    document.body.append(picker);
+    layer.remove();
+  }, {once: true});
+}
+
 export function openRemoteDialog(existing=null){
  return new Promise(resolve=>{
   const modal=document.createElement('dialog');modal.className='saci-remote-dialog';
@@ -60,6 +91,7 @@ export function openRemoteDialog(existing=null){
    if(remove.dataset.confirm!=='true'){remove.textContent='Confirmar remoção da conexão';remove.dataset.confirm='true';return}
    try{await remoteRequest('/'+existing.id,'DELETE');resolve({removed:true});modal.close()}catch(e){error.textContent=e.message}
   };
+  mountProtocolPicker(modal);
   modal.addEventListener('close',()=>{modal.remove();resolve(null)},{once:true});document.body.append(modal);modal.showModal();
  });
 }

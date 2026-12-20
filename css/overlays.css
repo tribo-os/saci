@@ -379,3 +379,21 @@ saci-context-menu.is-open {
 .saci-file-history button{background:var(--paje-color-bg);color:inherit;border:1px solid var(--paje-color-border);border-radius:9px;padding:7px 12px;cursor:pointer}
 .saci-file-history :is(button:hover,[aria-pressed=true],footer button:last-child:not(:disabled)){color:var(--paje-color-primary)}
 .saci-file-history button:disabled{opacity:.5}
+
+.saci-protocol-layer {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.saci-protocol-layer::backdrop {
+  background: transparent;
+}
