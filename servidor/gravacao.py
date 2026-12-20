@@ -180,7 +180,8 @@ def config(request: Request):
         scenes = [json.loads(row[0]) for row in db.execute('SELECT data FROM scenes ORDER BY name')]
     reason = capture_status()
     return dict(scenes=scenes, audio=devices(r'dsp(?:[0-9]+(?:\.[0-9]+)?)?'),
-                camera=devices(r'video[0-9]+'), audioInputs=audio_inputs(), ready=not reason, reason=reason)
+                camera=devices(r'video[0-9]+'), audioInputs=audio_inputs(), ready=not reason, reason=reason,
+                recorderApi=2)
 
 
 @router.post('/cena')
