@@ -669,6 +669,26 @@ saci-file-pane {
   padding: var(--paje-space-4);
 }
 
+.saci-catalog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--paje-space-2);
+  margin-bottom: var(--paje-space-3);
+}
+
+.saci-catalog-header h2 {
+  margin: 0;
+  font-size: var(--paje-font-size-md);
+}
+
+.saci-catalog-header .saci-segment {
+  width: auto;
+  padding-inline: var(--paje-space-3);
+  font-size: var(--saci-ui-size-sm);
+}
+
 .saci-book-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 168px), 1fr));
@@ -709,11 +729,13 @@ saci-file-pane {
 .saci-book-pages {
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: var(--paje-space-2);
   margin-top: var(--paje-space-4);
 }
 
 .saci-catalog-error {
   color: var(--paje-color-danger);
-  margin-top: var(--paje-space-3);
+  font-size: var(--saci-ui-size-sm);
 }

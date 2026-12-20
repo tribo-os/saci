@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+from unicodedata import normalize
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
@@ -16,6 +17,43 @@ from pydantic import BaseModel, Field
 
 LIBRARY = ('Books', 'Gutenberg')
 MAX_EPUB = 32 * 1024 * 1024
+PAGE_SIZE = 6
+
+# Gutenberg edition IDs, display titles, authors, subjects and edition languages.
+STARTER_BOOKS = (
+    (11, 'Alice no País das Maravilhas', 'Lewis Carroll', 'Literatura', 'en', "Alice's Adventures in Wonderland"),
+    (33283, 'Calculus Made Easy', 'Silvanus P. Thompson', 'Matemática', 'en', 'introdução ao cálculo diferencial integral'),
+    (5001, 'Relatividade: a teoria especial e geral', 'Albert Einstein', 'Física', 'en', 'Relativity Special General Theory'),
+    (55752, 'Dom Casmurro', 'Machado de Assis', 'Literatura', 'pt', ''),
+    (78009, 'A Guide to the History of Physical Education', 'Fred Eugene Leonard', 'Educação física', 'en', 'história do esporte'),
+    (97, 'Flatland: A Romance of Many Dimensions', 'Edwin Abbott Abbott', 'Matemática', 'en', 'planolândia geometria'),
+    (14474, 'The Chemical History of a Candle', 'Michael Faraday', 'Química', 'en', 'história química de uma vela'),
+    (84, 'Frankenstein', 'Mary Shelley', 'Literatura', 'en', ''),
+    (1342, 'Orgulho e Preconceito', 'Jane Austen', 'Literatura', 'en', 'Pride and Prejudice'),
+    (3333, 'Os Lusíadas', 'Luís de Camões', 'Literatura', 'pt', ''),
+    (18220, 'A Cidade e as Serras', 'Eça de Queirós', 'Literatura', 'pt', ''),
+    (54829, 'Memórias Póstumas de Brás Cubas', 'Machado de Assis', 'Literatura', 'pt', 'Memorias Posthumas de Braz Cubas'),
+)
+
+
+def search_words(value):
+    ascii_text = normalize('NFKD', value.casefold()).encode('ascii', 'ignore').decode()
+    return re.findall(r'[a-z0-9]+', ascii_text)
+
+
+def matches_query(book, query):
+    terms = search_words(query)
+    content = ' '.join(search_words(' '.join(book.get(key, '') for key in ('title', 'author', 'subject', 'keywords'))))
+    return all(term in content for term in terms)
+
+
+def local_page(books, page, *, source, offline=False):
+    last = max(1, (len(books) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(page, last)
+    start = (page - 1) * PAGE_SIZE
+    return dict(books=books[start:start + PAGE_SIZE], page=page, lastPage=last,
+                hasNext=page < last, source=source, offline=offline)
+
 
 
 class PublicCatalogRedirects(HTTPRedirectHandler):
@@ -33,9 +71,9 @@ class Book(BaseModel):
     author: str = Field(default='', max_length=500)
 
 
-def fetch(url, limit):
+def fetch(url, limit, timeout=12):
     opener = build_opener(PublicCatalogRedirects())
-    with opener.open(url, timeout=12) as response:
+    with opener.open(url, timeout=timeout) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
         raise HTTPException(413, 'A resposta do servidor de livros excedeu o limite.')
@@ -126,23 +164,41 @@ def router_for(directory):
         return books
 
     @router.get('/livros/gutenberg')
-    def search(q: str = Query('', max_length=200), page: int = Query(1, ge=1)):
+    def search(q: str = Query('', max_length=200), page: int = Query(1, ge=1), downloaded: bool = False):
         saved = saved_books()
-        if len(q.strip()) < 2:
-            return dict(books=sorted(saved.values(), key=lambda book: book['title'].casefold()), hasNext=False)
+        starter = {
+            book_id: dict(id=book_id, title=title, author=author, subject=subject, language=language, keywords=keywords,
+                          path=saved.get(book_id, {}).get('path'))
+            for book_id, title, author, subject, language, keywords in STARTER_BOOKS
+        }
+        if downloaded:
+            copies = [starter.get(book_id, book) for book_id, book in saved.items()]
+            matches = sorted((book for book in copies if matches_query(book, q)), key=lambda book: book['title'].casefold())
+            return local_page(matches, page, source='downloaded')
 
+        if len(q.strip()) < 2:
+            return local_page(list(starter.values()), page, source='starter')
+
+        local_books = {**saved, **starter}
+        local_matches = [book for book in local_books.values() if matches_query(book, q)]
         params = urlencode(dict(search=q.strip(), page=page, copyright='false', mime_type='application/epub+zip'))
         try:
-            data = json.loads(fetch('https://gutendex.com/books/?' + params, 2 * 1024 * 1024))
+            data = json.loads(fetch('https://gutendex.com/books/?' + params, 2 * 1024 * 1024, timeout=5))
             books = []
             for item in data['results']:
                 book_id = int(item['id'])
                 author = '; '.join(person['name'] for person in item['authors'])[:500]
-                books.append(dict(id=book_id, title=item['title'][:500], author=author,
-                                  path=saved[book_id]['path'] if book_id in saved else None))
-            return dict(books=books, hasNext=bool(data['next']))
+                books.append(starter.get(book_id) or dict(id=book_id, title=item['title'][:500], author=author,
+                             language=(item.get('languages') or [''])[0], path=saved.get(book_id, {}).get('path')))
+            if not books and local_matches:
+                return local_page(local_matches, page, source='local')
+            return dict(books=books, page=page, hasNext=bool(data['next']), source='online')
         except (OSError, ValueError, KeyError, TypeError) as error:
-            raise HTTPException(502, 'Catálogo do Projeto Gutenberg indisponível. Tente novamente.') from error
+            if isinstance(error, HTTPError):
+                error.close()
+            if local_matches:
+                return local_page(local_matches, page, source='local', offline=True)
+            return local_page(list(starter.values()), page, source='starter', offline=True)
 
     @router.post('/livros/gutenberg')
     def download(book: Book):

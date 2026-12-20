@@ -2,8 +2,8 @@ import { request } from './WorkspaceFS.js';
 
 export const GUTENBERG_PATH = 'saci:books-gutenberg';
 
-export function gutenbergBooks(query, page) {
-  const params = new URLSearchParams({ q: query, page });
+export function gutenbergBooks(query, page, downloaded) {
+  const params = new URLSearchParams({ q: query, page, downloaded });
   return request('livros/gutenberg?' + params);
 }
 
