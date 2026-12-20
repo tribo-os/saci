@@ -328,3 +328,18 @@ saci-sidebar {
 .saci-local-s3.is-connected paje-symbol{color:var(--paje-color-success)}
 
 .saci-volume[data-filesystem="mtp"]{--volume-accent:var(--paje-color-info);}
+
+.saci-remote-card.is-active {
+  border-left-color: var(--paje-color-primary);
+  background: var(--saci-tint);
+}
+
+.saci-remote-node > .saci-tree-branch {
+  margin-top: var(--paje-space-1);
+}
+
+.saci-tree-retry {
+  color: var(--paje-color-primary);
+  text-decoration: underline;
+  cursor: pointer;
+}

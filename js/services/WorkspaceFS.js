@@ -719,7 +719,9 @@ export async function request(route, path = '', operation, signal) {
   }
   let body;
   try {body=await response.json();} catch {throw Error('Resposta incompleta da API do Saci (HTTP '+response.status+').');}
-  if(!response.ok) throw Object.assign(Error(typeof body.detail==='string'?body.detail:'Falha na operação (HTTP '+response.status+').'),{status:response.status});
+  if(!response.ok) throw Object.assign(
+    Error(typeof body.detail==='string'?body.detail:body.detail?.message||'Falha na operação (HTTP '+response.status+').',
+          {cause:body.detail}),{status:response.status});
   return body;
 }
 
@@ -780,7 +782,8 @@ class PajeWorkspace {
       advanced.tags = terms.slice(4);
       terms = '';
     }
-    const result = await request('busca','',{path,query:terms,hidden:options.showHidden,...advanced},signal);
+    const route = path.startsWith('@remote/') ? 'remotos/search' : 'busca';
+    const result = await request(route,'',{path,query:terms,hidden:options.showHidden,...advanced},signal);
     return {...result,items:sortEntries(result.items, options.sortBy, options.sortOrder)};
   }
   reindexHome(){return request('busca/reindexar','',{});}

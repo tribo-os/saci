@@ -410,7 +410,7 @@ export class SaciToolbar extends PajeElement {
     this.listen(searchInput, 'input', () => {
       clearButton.hidden = !searchInput.value;
       clearTimeout(debounce);
-      if (advanced.hidden) debounce = setTimeout(() => applySearch(), context?.provider === 'gutenberg' ? 450 : 160);
+      if (advanced.hidden) debounce = setTimeout(() => applySearch(), context?.path.startsWith('@remote/') ? 500 : context?.provider === 'gutenberg' ? 450 : 160);
     });
     this.listen(form, 'submit', event => {
       event.preventDefault();
@@ -473,7 +473,11 @@ export class SaciToolbar extends PajeElement {
         } else if (form.elements[key]) form.elements[key].value = value;
       }
       showRegexHelp();
-      const label = context.provider === 'gutenberg' ? 'Buscar no Projeto Gutenberg'
+      const remote = context.path.startsWith('@remote/');
+      const birth = form.elements.date_kind.querySelector('option[value=birth]');
+      birth.disabled = birth.hidden = remote;
+      const label = remote ? 'Buscar nesta pasta remota e subpastas'
+        : context.provider === 'gutenberg' ? 'Buscar no Projeto Gutenberg'
         : context.path.startsWith('saci:') || context.path === '.Trash' ? 'Buscar nestes itens'
         : context.path === 'Books' ? 'Buscar nos livros locais' : 'Buscar nesta pasta';
       searchInput.setAttribute('aria-label', label);

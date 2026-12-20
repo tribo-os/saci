@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, SecretStr
-from servidor import ssh_trust
+from servidor import busca, sftp_session, ssh_trust
 
 router=APIRouter(prefix='/remotos')
 ACCOUNT=pwd.getpwuid(os.geteuid())
@@ -128,14 +129,14 @@ def configured_file():
 
 def session_sftp_password(key, host, port, username):
     if not key:
-        return ''
+        return '', ''
     with LOCK:
         saved=settings().get(key,{})
         session=SESSION.get(key,{})
         if (saved.get('provider')!='sftp' or saved.get('host','').strip().lower()!=host
                 or (saved.get('port') or 22)!=port or saved.get('username')!=username):
-            return ''
-        return session.get('env',{}).get('RCLONE_CONFIG_PAJE_PASS','')
+            return '', ''
+        return session.get('password',''), session.get('env',{}).get('RCLONE_CONFIG_PAJE_PASS','')
 
 def compile_connection(c,key=None):
     provider=c.provider
@@ -147,6 +148,7 @@ def compile_connection(c,key=None):
     env={};config='/dev/null';remote='paje';base=root_path(c.prefix,provider=='sftp')
     opts={}
     password=c.password.get_secret_value()
+    transport=None
     if provider=='s3':
         if not BUCKET.fullmatch(c.bucket):fail('Informe um bucket S3 válido.')
         if not re.fullmatch(r'[a-z0-9-]{1,64}',c.region):fail('Região S3 inválida.')
@@ -166,15 +168,19 @@ def compile_connection(c,key=None):
             meta.update(host=host,port=port)
             opts['known_hosts_file']=ssh_trust.known_hosts_file(CONFIG,HOME,host,port,c.known_hosts,c.ssh_trust_token)
             opts['disable_hashcheck']='true'
-        opts['pass']=obscure(password) if password else (
-            session_sftp_password(key,host,port,c.username) if provider=='sftp' else ''
-        )
+        remembered=''
+        if not password and provider=='sftp':
+            password,remembered=session_sftp_password(key,host,port,c.username)
+        opts['pass']=remembered or obscure(password)
         if provider=='sftp':
+            key_file=None
             if not opts['pass']:
-                # Use existing standard key; never ask rclone to prompt on stdin.
-                key=next((p for p in (HOME/'.ssh'/'id_ed25519',HOME/'.ssh'/'id_rsa') if p.is_file()),None)
-                if key is None:fail('Informe a senha ou configure uma chave SSH local.')
-                opts['key_file']=str(key)
+                identity=next((p for p in (HOME/'.ssh'/'id_ed25519',HOME/'.ssh'/'id_rsa') if p.is_file()),None)
+                if identity is None:fail('Informe a senha ou configure uma chave SSH local.')
+                key_file=opts['key_file']=str(identity)
+            meta['sftp_auth']='key' if key_file else 'password'
+            if sftp_session.available() and (password or key_file):
+                transport=sftp_session.SftpSession(host,port,c.username,opts['known_hosts_file'],password,key_file,base)
         if provider=='smb':opts['domain']=c.domain or 'WORKGROUP'
         if provider=='ftps':opts['explicit_tls']='true'
     elif provider=='webdav':
@@ -202,14 +208,23 @@ def compile_connection(c,key=None):
             with ca.open('x') as out:out.write(c.ca_pem)
         ca.chmod(0o600);env['RCLONE_CA_CERT']=str(ca)
     for name,value in opts.items():env['RCLONE_CONFIG_PAJE_'+name.upper()]=value
-    return meta,{'env':env,'config':config,'remote':remote,'base':base,'writable':c.writable}
+    session={'env':env,'config':config,'remote':remote,'base':base,'writable':c.writable}
+    if provider=='sftp':
+        session.update(password=password,transport=transport)
+    return meta,session
 
 def target(session,relative=''):
     relative=root_path(relative)
     base=session['base']
     return session['remote']+':'+(base.rstrip('/')+('/' if base and relative else '')+relative if base!='/' else '/'+relative)
 
-def list_remote(session,relative=''):
+def sftp_path(session,relative):
+    return target(session,relative).partition(':')[2] or '.'
+
+
+def list_remote(session,relative='',deadline=None):
+    if transport:=session.get('transport'):
+        return transport.list(sftp_path(session,relative), deadline or time.monotonic()+9)
     # Restrict invocation to a read-only directory listing, never an arbitrary command.
     raw=run(['lsjson',target(session,relative),'--config',session['config'],'--max-depth','1',
              '--contimeout','3s','--timeout','5s','--retries','1','--low-level-retries','1','--no-mimetype'],session['env'])
@@ -235,10 +250,23 @@ def public_connections():
 def list_connections():
     return {'available':bool(executable()),'connections':public_connections(),'providers':list(PROVIDERS)}
 
+def close_session(session):
+    if session and session.get('transport'):
+        session['transport'].close()
+
+
+def validate_session(session):
+    try:
+        list_remote(session)
+    except BaseException:
+        close_session(session)
+        raise
+
+
 @router.post('')
 def connect(c:Connection):
     meta,session=compile_connection(c)
-    list_remote(session)  # Save only connections whose destination responds.
+    validate_session(session)
     import secrets
     key=secrets.token_hex(12)
     with LOCK:
@@ -249,19 +277,47 @@ def connect(c:Connection):
 def reconnect(key:str,c:Connection):
     if not IDENT.fullmatch(key):fail('Conexão inválida.')
     meta,session=compile_connection(c,key)
-    list_remote(session)
+    validate_session(session)
     with LOCK:
         data=settings()
-        if key not in data:fail('Conexão não encontrada.',404)
-        ensure_unique_libraries(data,key,meta);data[key]=meta;save(data);SESSION[key]=session
+        if key not in data:
+            close_session(session)
+            fail('Conexão não encontrada.',404)
+        ensure_unique_libraries(data,key,meta);data[key]=meta;save(data)
+        close_session(SESSION.get(key))
+        SESSION[key]=session
         if (backup_settings() or {}).get('connection')==key:(CONFIG/'backup-credential.json').unlink(missing_ok=True)
     return {'id':key,**meta,'connected':True}
+
+@router.post('/{key}/resume')
+def resume_sftp(key:str):
+    if not IDENT.fullmatch(key):fail('Conexão inválida.')
+    with LOCK:
+        saved=settings().get(key)
+        if not saved or saved['provider']!='sftp':
+            fail('Conexão SFTP não encontrada.',404)
+        if key in SESSION:
+            return {'id':key,**saved,'connected':True}
+        if saved.get('sftp_auth')!='key':
+            raise HTTPException(409, {'code':'sftp_session_required','message':'Conecte este disco SFTP.'})
+    _,session=compile_connection(Connection(**saved))
+    validate_session(session)
+    with LOCK:
+        if settings().get(key)!=saved:
+            close_session(session)
+            fail('A conexão mudou. Abra o disco novamente.',409)
+        if key in SESSION:
+            close_session(session)
+        else:
+            SESSION[key]=session
+        return {'id':key,**saved,'connected':True}
+
 
 @router.delete('/{key}')
 def remove_connection(key:str):
     if not IDENT.fullmatch(key):fail('Conexão inválida.')
     with LOCK:
-        data=settings();data.pop(key,None);save(data);SESSION.pop(key,None)
+        data=settings();data.pop(key,None);save(data);close_session(SESSION.pop(key,None))
         if (backup_settings() or {}).get('connection')==key:(CONFIG/'backup-credential.json').unlink(missing_ok=True)
     return {'ok':True}
 
@@ -270,21 +326,121 @@ def remote_path(path):
     if len(names)<2 or names[0]!='@remote' or not IDENT.fullmatch(names[1]):fail('Conexão inválida.')
     relative=root_path('/'.join(names[2:]))
     with LOCK:session=SESSION.get(names[1])
-    if not session:fail('Conecte novamente o armazenamento remoto.',409)
+    if not session:
+        raise HTTPException(409, {'code':'sftp_session_required','message':'Conecte novamente o armazenamento remoto.'})
     return names[1],session,relative
+
+def remote_entry(parent,v):
+    name=v.get('Name','')
+    if (not name or name in ('.','..') or any(c in name for c in ('/','\\',':','\x00'))
+            or v.get('regular',True) is False):
+        return None
+    return {'name':name,'path':parent.rstrip('/')+'/'+name,'parent':parent,'type':'dir' if v.get('IsDir') else 'file',
+            'size':max(0,int(v.get('Size',0) or 0)),'mtime':v.get('ModTime') or '',
+            'hidden':name.startswith('.'),'starred':False,'childCount':None,'markers':[],
+            'permissions':v.get('permissions') or 'r--','mode':v.get('mode'),'owner':v.get('owner',''),'content':'','src':''}
+
 
 def folder(path):
     if path=='@remote':
         return [dict(name=v['name'],path='@remote/'+v['id'],parent='@remote',type='dir',hidden=False,size=0,mtime='',starred=False) for v in public_connections()]
-    key,session,relative=remote_path(path)
-    entries=[]
-    for v in list_remote(session,relative):
-        name=v.get('Name','')
-        if not name or name in ('.','..') or any(c in name for c in ('/','\\',':','\x00')):continue
-        entries.append({'name':name,'path':path.rstrip('/')+'/'+name,'parent':path,'type':'dir' if v.get('IsDir') else 'file',
-                        'size':max(0,int(v.get('Size',0) or 0)),'mtime':v.get('ModTime') or '',
-                        'hidden':name.startswith('.'),'starred':False,'childCount':None,'markers':[],'permissions':'r--','owner':'','content':'','src':''})
-    return entries
+    _,session,relative=remote_path(path)
+    return [row for v in list_remote(session,relative) if (row:=remote_entry(path,v)) is not None]
+
+def remote_search_rows(path,session,relative,options):
+    from collections import deque
+    if not session.get('transport'):
+        depth='8' if options.recursive else '1'
+        args=['lsjson',target(session,relative),'--config',session['config'],'--max-depth',depth,
+              '--contimeout','3s','--timeout','5s','--retries','1','--low-level-retries','1','--no-mimetype']
+        if options.recursive:args.append('--recursive')
+        try:data=json.loads(run(args,session['env']))
+        except ValueError:fail('Resposta de armazenamento inválida.',502)
+        if not isinstance(data,list):fail('Resposta de armazenamento inválida.',502)
+        rows=[]
+        for value in data[:5000]:
+            relative_entry=value.get('Path','')
+            if any(not part or part in ('.','..') for part in relative_entry.split('/')):
+                continue
+            parent=relative_entry.rpartition('/')[0]
+            row=remote_entry(path+'/'+parent if parent else path,value)
+            if row:rows.append(row)
+        return rows, len(data)>5000 or options.recursive and any(
+            row['type']=='dir' and row['path'].removeprefix(path+'/').count('/')>=7 for row in rows)
+
+    deadline=time.monotonic()+7
+    queue=deque([(path,relative,0)])
+    rows=[]
+    partial=False
+    for _ in range(100):
+        if not queue:
+            break
+        parent,folder_name,depth=queue.popleft()
+        if time.monotonic()>=deadline or len(rows)>=5000:
+            return rows,True
+        try:
+            listing=list_remote(session,folder_name,deadline)
+        except HTTPException as error:
+            if parent==path or error.status_code==409:
+                raise
+            partial=True
+            continue
+        for value in listing:
+            row=remote_entry(parent,value)
+            if row is None or (row['hidden'] and not options.hidden):
+                continue
+            rows.append(row)
+            if options.recursive and row['type']=='dir':
+                if depth>=23:
+                    partial=True
+                else:
+                    queue.append((row['path'],'/'.join(filter(None,(folder_name,row['name']))),depth+1))
+    return rows[:5000],partial or bool(queue) or len(rows)>5000
+
+
+@router.post('/search')
+def search_remote(options:busca.Search):
+    from servidor import arquivos as fs, etiquetas
+    from sqlalchemy import create_engine
+    if options.date_kind=='birth' and (options.date_from or options.date_to):
+        fail('A data de criação não está disponível no SFTP. Use a data de modificação.',422)
+    _,session,relative=remote_path(options.path)
+    if options.permissions and not session.get('transport'):
+        fail('Este conector não informou as permissões dos arquivos. Retire esse filtro.',422)
+    rows,partial=remote_search_rows(options.path,session,relative,options)
+    indexed={row['path']:row for row in rows}
+    metadata=[]
+    links=[]
+    for row in indexed.values():
+        try:mtime=datetime.fromisoformat(row['mtime']).timestamp()
+        except (ValueError,OverflowError,TypeError):mtime=None
+        metadata.append((row['path'],row['parent'],row['name'],busca.fold(row['name']),row['type'],
+                         busca.fold(os.path.splitext(row['name'])[1][1:]) if row['type']=='file' else '',
+                         row['size'],mtime,None,row['mode'],0))
+        tags=row['tags']=fs.tags_for(row['path'],None,row['name'])
+        for tag in tags:
+            try:links.append((row['path'],etiquetas.normalized(tag)[0]))
+            except HTTPException:continue
+    filters=[]
+    if options.collection:
+        with etiquetas.lock, etiquetas.database().connect() as c:
+            filters=list(c.exec_driver_sql('SELECT collection,tag,kind FROM filters WHERE collection=?',
+                                           (etiquetas.normalized(options.collection)[0],)))
+    engine=create_engine('sqlite://')
+    try:
+        with engine.begin() as c:
+            busca.initialize(c)
+            c.exec_driver_sql('CREATE TABLE links (path TEXT,id TEXT,PRIMARY KEY(path,id))')
+            c.exec_driver_sql('CREATE TABLE filters (collection TEXT,tag TEXT,kind TEXT)')
+            if metadata:c.exec_driver_sql(busca.UPSERT,metadata)
+            if links:c.exec_driver_sql('INSERT OR IGNORE INTO links VALUES (?,?)',links)
+            if filters:c.exec_driver_sql('INSERT INTO filters VALUES (?,?,?)',[tuple(row) for row in filters])
+            result=busca.search_index(c,options,etiquetas.normalized,lambda _,items:items)
+        return dict(items=[indexed[row['path']] for row in result['items']], indexing=False,
+                    limited=result['limited'],partial=partial)
+    finally:
+        engine.dispose()
+
 
 def item(path):
     if path=='@remote':return {'name':'Discos remotos','path':path,'type':'dir','hidden':False,'size':0,'mtime':''}
@@ -292,8 +448,11 @@ def item(path):
     if not relative:
         row=LOCAL_META if key==LOCAL_ID else settings().get(key,{})
         return {'name':row.get('name',key),'path':path,'type':'dir','hidden':False,'size':0,'mtime':''}
-    parent=path.rpartition('/')[0]
-    found=next((r for r in folder(parent) if r['path']==path),None)
+    parent,_,name=path.rpartition('/')
+    if transport:=session.get('transport'):
+        found=remote_entry(parent,transport.stat(sftp_path(session,relative),name,time.monotonic()+8))
+    else:
+        found=next((r for r in folder(parent) if r['path']==path),None)
     if not found:fail('Arquivo remoto não encontrado.',404)
     return found
 
@@ -303,8 +462,11 @@ def read(path):
     value=item(path)
     if value['type']!='file':fail('Selecione um arquivo remoto.')
     if value['size']>3*1024*1024:fail('A prévia aceita arquivos de até 3 MiB.',413)
-    data=run(['cat',target(session,relative),'--config',session['config'],'--count',str(3*1024*1024+1),
-              '--contimeout','3s','--timeout','5s','--retries','1','--low-level-retries','1'],session['env'],True)
+    if transport:=session.get('transport'):
+        data=transport.read(sftp_path(session,relative),0,3*1024*1024+1,value['size'],time.monotonic()+6)
+    else:
+        data=run(['cat',target(session,relative),'--config',session['config'],'--count',str(3*1024*1024+1),
+                  '--contimeout','3s','--timeout','5s','--retries','1','--low-level-retries','1'],session['env'],True)
     if len(data)>3*1024*1024:fail('A prévia aceita arquivos de até 3 MiB.',413)
     for signature,mime in [(b'\x89PNG\r\n\x1a\n','image/png'),(b'\xff\xd8\xff','image/jpeg'),(b'GIF87a','image/gif'),(b'GIF89a','image/gif')]:
         if data.startswith(signature):return {'src':'data:'+mime+';base64,'+base64.b64encode(data).decode(),'content':''}
@@ -324,10 +486,13 @@ def read_chunk(path, size, offset, limit):
     count=min(limit,size-offset)
     if not count:
         return b''
-    data=run(['cat',target(session,relative),'--config',session['config'],
-              '--offset',str(offset),'--count',str(count),
-              '--contimeout','3s','--timeout','5s','--retries','1','--low-level-retries','1'],
-             session['env'],True)
+    if transport:=session.get('transport'):
+        data=transport.read(sftp_path(session,relative),offset,count,size,time.monotonic()+6)
+    else:
+        data=run(['cat',target(session,relative),'--config',session['config'],
+                  '--offset',str(offset),'--count',str(count),
+                  '--contimeout','3s','--timeout','5s','--retries','1','--low-level-retries','1'],
+                 session['env'],True)
     if len(data)!=count:
         fail('O arquivo remoto mudou durante a leitura.',409)
     return data

@@ -330,7 +330,7 @@ def search_index(c, options, normalize_tag, decorate):
     else:
         rows = list(candidates)
     items = [dict(path=row['path'], parent=row['parent'], name=row['name'], type=row['kind'],
-                  size=row['size'], mtime=datetime.fromtimestamp(row['mtime'],timezone.utc).isoformat(),
-                  permissions=stat.filemode(row['mode']), hidden=row['name'].startswith('.'), src='')
+                  size=row['size'], mtime=datetime.fromtimestamp(row['mtime'],timezone.utc).isoformat() if row['mtime'] is not None else '',
+                  permissions=stat.filemode(row['mode']) if row['mode'] is not None else '', hidden=row['name'].startswith('.'), src='')
              for row in rows[:MAX_RESULTS]]
     return dict(items=decorate(c, items), indexing=not last_error and (not ready.is_set() or dirty.is_set() or scanning.is_set()), limited=len(rows) > MAX_RESULTS)

@@ -37,6 +37,9 @@ export class SaciSidebar extends PajeElement {
     this.currentPath = '';
     this.collapsedSections = new Set(saciState.get('collapsedSidebarSections'));
     this.expandedSystemFolders = new Set(saciState.get('expandedSystemFolders'));
+    this.expandedRemoteFolders = new Set();
+    this.pendingRemoteConnections = new Map();
+    this.remoteConnections = new Map();
   }
 
   render() {
@@ -116,7 +119,7 @@ export class SaciSidebar extends PajeElement {
     `).join('');
   }
 
-  renderSystemFolder({ path, name }, depth) {
+  renderTreeFolder({ path, name }, depth, remote = null) {
     const node = document.createElement('div');
     node.className = 'saci-tree-node';
     node.innerHTML = `
@@ -129,51 +132,107 @@ export class SaciSidebar extends PajeElement {
       </div>
     `;
     const row = node.firstElementChild;
-    row.dataset.systemPath = path;
+    row.dataset.treePath = path;
     row.style.setProperty('--depth', depth);
     row.classList.toggle('is-active', this.currentPath === path);
-
-    const caret = row.querySelector('.saci-tree-caret');
     const folder = row.querySelector('.saci-tree-folder');
     folder.title = name;
-    folder.onclick = () => globalEventBus.emit('saci:navigate', path);
+    folder.onclick = remote ? () => this.openRemotePath(remote,path) : () => globalEventBus.emit('saci:navigate', path);
+    this.bindTreeBranch(node, row.querySelector('.saci-tree-caret'), path, depth, remote);
+    return node;
+  }
+
+  bindTreeBranch(node, caret, path, depth, remote) {
+    const expanded = remote ? this.expandedRemoteFolders : this.expandedSystemFolders;
+    const branch = document.createElement('div');
+    branch.className = 'saci-tree-branch';
+    branch.hidden = true;
+    node.append(branch);
+    let loaded = false, loading = false;
     const open = async () => {
-      caret.setAttribute('aria-expanded', 'true');
-      const branch = document.createElement('div');
-      node.append(branch);
+      if (loaded || loading) return;
+      loading = true;
       const status = document.createElement('p');
       status.className = 'saci-tree-status';
       status.style.setProperty('--depth', depth + 1);
       status.setAttribute('role', 'status');
       status.textContent = 'Carregando…';
-      branch.append(status);
-
+      branch.replaceChildren(status);
       try {
+        if (remote && !await this.ensureRemoteConnection(remote)) {
+          status.textContent = 'Conexão necessária';
+          return;
+        }
         const entries = await workspaceFS.list(path, saciState.listOptions({ sortBy: 'name', sortOrder: 'asc' }));
         if (!branch.isConnected) return;
         const folders = entries.filter(entry => entry.type === 'dir');
         if (folders.length) {
-          branch.replaceChildren(...folders.map(entry => this.renderSystemFolder(entry, depth + 1)));
+          branch.replaceChildren(...folders.map(entry => this.renderTreeFolder(entry, depth + 1, remote)));
         } else {
           status.textContent = 'Sem subpastas';
         }
+        loaded = true;
       } catch (error) {
+        if (remote && ['sftp_session_required','sftp_authentication_required'].includes(error.cause?.code)) {
+          remote.connected = false;
+          remote.needsPassword = error.cause?.code === 'sftp_authentication_required';
+        }
         status.textContent = error.message || 'Não foi possível listar as subpastas.';
+        const retry = document.createElement('button');
+        retry.className = 'saci-tree-retry';
+        retry.type = 'button';
+        retry.textContent = 'Tentar novamente';
+        retry.onclick = open;
+        status.append(' ', retry);
+      } finally {
+        loading = false;
       }
     };
-
+    const update = () => {
+      const visible = expanded.has(path);
+      caret.setAttribute('aria-expanded', String(visible));
+      branch.hidden = !visible;
+      if (visible) open();
+    };
     caret.onclick = () => {
-      if (this.expandedSystemFolders.delete(path)) {
-        caret.setAttribute('aria-expanded', 'false');
-        row.nextElementSibling?.remove();
-      } else {
-        this.expandedSystemFolders.add(path);
-        open();
-      }
-      saciState.set('expandedSystemFolders', [...this.expandedSystemFolders]);
+      if (!expanded.delete(path)) expanded.add(path);
+      if (!remote) saciState.set('expandedSystemFolders', [...expanded]);
+      update();
     };
-    if (this.expandedSystemFolders.has(path)) open();
-    return node;
+    if (expanded.has(path) && (!remote || remote.connected)) update();
+  }
+
+  async ensureRemoteConnection(item) {
+    if (this.pendingRemoteConnections.has(item.id)) return this.pendingRemoteConnections.get(item.id);
+    const connect = async () => {
+      if (item.connected) return true;
+      if (item.provider === 'sftp' && !item.needsPassword) {
+        try {
+          await remoteRequest('/'+item.id+'/resume', 'POST', {});
+          item.connected = true;
+          await this.refreshRemotes();
+          return true;
+        } catch (error) {
+          if (error.cause?.code !== 'sftp_session_required') throw error;
+        }
+      }
+      const result = await openRemoteDialog(item);
+      if (!result) return false;
+      await this.refreshRemotes();
+      item.connected = Boolean(result.connected);
+      return item.connected;
+    };
+    const pending = connect().finally(() => this.pendingRemoteConnections.delete(item.id));
+    this.pendingRemoteConnections.set(item.id,pending);
+    return pending;
+  }
+
+  async openRemotePath(item,path) {
+    try {
+      if (await this.ensureRemoteConnection(item)) globalEventBus.emit('saci:navigate',path);
+    } catch (error) {
+      await SaciDialog.confirm({title:'Acesso remoto',message:error.message,confirmText:'Fechar',icon:'info'});
+    }
   }
 
   /* ------------------------- arrastar e soltar ------------------------- */
@@ -213,8 +272,8 @@ export class SaciSidebar extends PajeElement {
     this.querySelectorAll('.saci-place[data-path]').forEach(place => {
       place.classList.toggle('is-active', (place.dataset.remotePath||place.dataset.path) === this.currentPath);
     });
-    this.querySelectorAll('[data-system-path]').forEach(row => {
-      row.classList.toggle('is-active', row.dataset.systemPath === this.currentPath);
+    this.querySelectorAll('[data-tree-path]').forEach(row => {
+      row.classList.toggle('is-active', row.dataset.treePath === this.currentPath);
     });
     this.selectedVolume=this.currentPath.startsWith('@volumes/')?this.currentPath.split('/')[1]:null;
     this.syncVolumeSelection();
@@ -327,17 +386,31 @@ export class SaciSidebar extends PajeElement {
       const count=this.querySelector('#saci-remote-count');if(count)count.textContent='('+items.length+')';
       const signature=JSON.stringify(data);if(host.dataset.signature===signature)return;host.dataset.signature=signature;
       host.replaceChildren();
+      this.remoteConnections = new Map(items.map(item => [item.id,item]));
       for(const place of this.querySelectorAll('.saci-place[data-path]')){delete place.dataset.remotePath;place.querySelector('.saci-cloud-badge')?.remove();}
       const local=this.querySelector('#saci-local-s3');if(local)local.classList.toggle('is-connected',items.some(i=>i.local));
       for(const item of items){
         const card=document.createElement('article');card.className='saci-remote-card';card.dataset.provider=item.provider;
         const open=document.createElement('button');open.type='button';open.className='saci-volume-head';open.innerHTML='<paje-symbol name="disk" size="19"></paje-symbol><div><strong></strong><span></span></div>';
         open.querySelector('strong').textContent=item.name;open.querySelector('span').textContent=remoteProviderName(item.provider)+(item.connected?(item.writable?' · Escrita':' · Leitura'):' · Desconectado');
-        const path='@remote/'+item.id;open.onclick=async()=>{if(item.connected)globalEventBus.emit('saci:navigate',path);else{const result=await openRemoteDialog(item);if(result?.connected){await this.refreshRemotes();globalEventBus.emit('saci:navigate','@remote/'+result.id)}}};
+        const path='@remote/'+item.id;
+        card.dataset.treePath=path;
+        open.onclick=()=>this.openRemotePath(item,path);
         const settings=document.createElement('button');settings.type='button';settings.className='saci-volume-action';settings.title=settings.ariaLabel='Configurar conexão';settings.innerHTML='<paje-symbol name="config" size="15"></paje-symbol>';
-        settings.onclick=async()=>{if(item.local){await remoteRequest('/local/stop','POST',{});await this.refreshRemotes();globalEventBus.emit('saci:navigate','');return}const result=await openRemoteDialog(item);if(result)await this.refreshRemotes()};
+        settings.onclick=async()=>{if(item.local){await remoteRequest('/local/stop','POST',{});await this.refreshRemotes();globalEventBus.emit('saci:navigate','');return}const result=await openRemoteDialog(item);if(result){delete host.dataset.signature;await this.refreshRemotes()}};
         if(item.local){settings.title=settings.ariaLabel='Parar S3 local';settings.innerHTML='<paje-symbol name="stop" size="15"></paje-symbol>';}
-        card.append(open,settings);host.append(card);
+        const node=document.createElement('div');
+        node.className='saci-tree-node saci-remote-node';
+        const caret=document.createElement('button');
+        caret.type='button';
+        caret.className='saci-tree-caret';
+        caret.setAttribute('aria-expanded','false');
+        caret.setAttribute('aria-label','Subpastas de '+item.name);
+        caret.textContent='▶';
+        card.append(caret,open,settings);
+        node.append(card);
+        host.append(node);
+        this.bindTreeBranch(node,caret,path,0,item);
         if(item.connected&&item.provider==='s3')for(const folder of item.libraries||[]){
           const place=[...this.querySelectorAll('.saci-place[data-path]')].find(x=>x.dataset.path===folder);
           if(place){place.dataset.remotePath=path+'/'+({Pictures:'pictures',Music:'music',Videos:'videos',Documents:'documents',Books:'books',Models3D:'models-3d'}[folder]||folder);const badge=document.createElement('span');badge.className='saci-cloud-badge';badge.textContent='S3';badge.title='Biblioteca S3 vinculada; clique direito para abrir localmente';place.append(badge);}
@@ -408,6 +481,17 @@ export class SaciSidebar extends PajeElement {
       this.syncActive();
     });
 
+    globalEventBus.on('saci:reconnect-remote', async ({path,needsPassword}) => {
+      await this.refreshRemotes();
+      const item=this.remoteConnections.get(path.split('/')[1]);
+      if(item){
+        item.connected=false;
+        item.needsPassword=needsPassword;
+        await this.openRemotePath(item,path);
+        globalEventBus.emit('saci:refresh');
+      }
+    });
+
     globalEventBus.on('saci:fs-changed', () => {
       this.refreshStatus();
     });
@@ -418,7 +502,7 @@ export class SaciSidebar extends PajeElement {
       system.hidden = !developer.checked;
       system.replaceChildren();
       if (developer.checked) {
-        system.append(this.renderSystemFolder({ path: '@system', name: '/ (somente leitura)' }, 0));
+        system.append(this.renderTreeFolder({ path: '@system', name: '/ (somente leitura)' }, 0));
       }
     };
     developer.checked = localStorage.getItem('saci.developer') === 'true';

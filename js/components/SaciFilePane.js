@@ -1,3 +1,4 @@
+import {remoteLabel} from './SaciRemote.js';
 import {libraryRows,previewItem} from '../services/MediaPackages.js';
 import {prepareGallery} from '../services/PreviewArt.js';
 /**
@@ -117,6 +118,10 @@ export class SaciFilePane extends PajeElement {
     return !this.isVirtual && !this.currentPath.startsWith('@') && this.searchProvider === 'workspace';
   }
 
+  get supportsAdvancedSearch() {
+    return this.supportsIndexedSearch || this.currentPath.startsWith('@remote/');
+  }
+
   get hasSearch() {
     return Boolean(this.searchQuery || this.searchFilters);
   }
@@ -124,7 +129,7 @@ export class SaciFilePane extends PajeElement {
   setSearch(query, filters = null) {
     if (query === this.searchQuery && JSON.stringify(filters) === JSON.stringify(this.searchFilters)) return;
     this.searchQuery = query;
-    this.searchFilters = this.supportsIndexedSearch ? filters : null;
+    this.searchFilters = this.supportsAdvancedSearch ? filters : null;
     this.searchIndexState = null;
     if (this.searchProvider === 'gutenberg' && query && (this.catalogSource === 'starter' ||
         (this.catalogSource === 'categories' && !this.catalogCategory))) {
@@ -179,6 +184,14 @@ export class SaciFilePane extends PajeElement {
       this.entries = [];
       this.ancestors = [];
       body.textContent = error.message;
+      if (this.currentPath.startsWith('@remote/') && ['sftp_session_required','sftp_authentication_required'].includes(error.cause?.code)) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'saci-pill-btn';
+        button.textContent = 'Reconectar';
+        button.onclick = () => globalEventBus.emit('saci:reconnect-remote', {path:this.currentPath,needsPassword:error.cause?.code==='sftp_authentication_required'});
+        body.append(' ',button);
+      }
       body.classList.remove('is-loading');
       this.renderHeader();
       this.emitSelection();
@@ -527,7 +540,7 @@ export class SaciFilePane extends PajeElement {
     });
     const query = this.searchQuery;
     const books = !options.showHidden && ['Books', 'Books/Gutenberg'].includes(path);
-    if (this.supportsIndexedSearch && this.hasSearch && (!books || this.searchFilters || /^tag:/i.test(query))) {
+    if (this.supportsAdvancedSearch && this.hasSearch && (!books || this.searchFilters || /^tag:/i.test(query))) {
       const result = await workspaceFS.searchIndex(query, path, options, this.searchFilters, signal);
       if (!signal.aborted) this.searchIndexState = result;
       return result.items;
@@ -570,7 +583,8 @@ export class SaciFilePane extends PajeElement {
         <paje-symbol name="search" size="14"></paje-symbol>
         <span>${this.searchIndexState?.limited ? 'Primeiros ' : ''}${pluralize(this.entries.length, 'resultado', 'resultados')}
           ${this.searchQuery ? ` para <strong>${escapeHtml(this.searchQuery)}</strong>` : ' com os filtros atuais'}
-          ${this.searchIndexState?.indexing ? ' · Atualizando índice…' : ''}</span>
+          ${this.searchIndexState?.indexing ? ' · Atualizando índice…' : ''}
+          ${this.searchIndexState?.partial ? ' · Busca parcial: selecione uma subpasta para restringir.' : ''}</span>
       `;
     } else if (this.isTrash && this.entries.length) {
       banner.hidden = false;
@@ -709,6 +723,7 @@ export class SaciFilePane extends PajeElement {
   emptyStateMarkup() {
     const virtual = VIRTUAL[this.currentPath];
     const message = this.searchIndexState?.indexing ? 'Indexando arquivos…'
+      : this.searchIndexState?.partial ? 'Nenhum resultado nas pastas consultadas.'
       : this.hasSearch ? (this.searchQuery ? `Nenhum item corresponde a "${escapeHtml(this.searchQuery)}".` : 'Nenhum item corresponde aos filtros.')
       : (virtual ? virtual.empty : 'Esta pasta está vazia.');
 
@@ -756,13 +771,20 @@ export class SaciFilePane extends PajeElement {
   }
 
   /** Buscas e locais virtuais reúnem itens de pastas diferentes. */
+  searchOrigin(entry) {
+    const parent = entry.parent || '';
+    if (!parent.startsWith('@remote/')) return parent ? '~/' + parent : '~';
+    const [,id,...folders] = parent.split('/');
+    return [remoteLabel(id),...folders].join(' / ');
+  }
+
   showsOrigin() {
     return this.hasSearch || this.currentPath.startsWith('saci:');
   }
 
   /** Nesses casos, saber de onde o item veio vale mais que o tamanho. */
   metaFor(entry) {
-    if (this.showsOrigin()) return entry.parent ? `~/${entry.parent}` : '~';
+    if (this.showsOrigin()) return this.searchOrigin(entry);
     return entry.type === 'dir' ? (entry.childCount == null ? 'Pasta' : pluralize(entry.childCount, 'item', 'itens')) : formatBytes(entry.size);
   }
 
@@ -787,7 +809,7 @@ export class SaciFilePane extends PajeElement {
 
   rowMarkup(entry, index, detailed) {
     const size = entry.type === 'dir' ? (entry.childCount == null ? 'Pasta' : pluralize(entry.childCount, 'item', 'itens')) : formatBytes(entry.size);
-    const origin = this.showsOrigin() ? `<span class="saci-row-origin">${escapeHtml(entry.parent ? `~/${entry.parent}` : '~')}</span>` : '';
+    const origin = this.showsOrigin() ? `<span class="saci-row-origin">${escapeHtml(this.searchOrigin(entry))}</span>` : '';
 
     return `
       <div class="saci-item saci-row ${detailed ? 'is-detailed' : ''}" role="option" draggable="true"

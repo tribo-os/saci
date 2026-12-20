@@ -185,7 +185,7 @@ export class SaciApp {
         path: pane.currentPath,
         provider: pane.searchProvider,
         query: pane.searchQuery,
-        advanced: pane.supportsIndexedSearch,
+        advanced: pane.supportsAdvancedSearch,
         filters: pane.searchFilters
       });
     }
