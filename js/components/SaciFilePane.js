@@ -212,7 +212,7 @@ export class SaciFilePane extends PajeElement {
     const catalogSource = this.catalogSource;
     const category = this.catalogCategory;
     const showMode = catalogSource === 'catalog' || Boolean(category);
-    const staleNotice = '<p class="saci-catalog-status" role="status">Usando a última cópia do catálogo. A atualização está indisponível.</p>';
+    const staleNotice = '<p class="saci-catalog-status" role="status">Exibindo a cópia local do catálogo do Gutenberg.</p>';
     this.catalogRequest = new AbortController();
     const { signal } = this.catalogRequest;
     if (!pageTurn) catalog.innerHTML = `

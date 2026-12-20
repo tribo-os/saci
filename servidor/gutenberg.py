@@ -8,11 +8,15 @@ from functools import lru_cache
 import fcntl
 from io import BytesIO, TextIOWrapper
 import json
+import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import stat
+from tempfile import NamedTemporaryFile
+from threading import Lock, Thread
 import time
 from typing import Literal
 from unicodedata import combining, normalize
@@ -33,8 +37,11 @@ CATALOG_URL = 'https://www.gutenberg.org/cache/epub/feeds/pg_catalog.csv.gz'
 CATALOG_MAX_BYTES = 12 * 1024 * 1024
 CATALOG_MAX_EXPANDED = 48 * 1024 * 1024
 CATALOG_REFRESH = 24 * 60 * 60
-CATALOG_RETRY = 60
-CATALOG_FILE = Path.home() / '.local/share/tribo/gutenberg.sqlite3'
+CATALOG_RETRY = 60 * 60
+CATALOG_FILE = Path.home() / '.local/share/tribo/gutenberg-v2.sqlite3'
+CATALOG_SEED = Path(__file__).with_name('gutenberg.sqlite3.gz')
+catalog_refresh_lock = Lock()
+next_catalog_attempt = 0
 
 TOPIC_NAMES = {
     'math': 'mathematics', 'maths': 'mathematics', 'matematica': 'mathematics', 'mathematics': 'mathematics',
@@ -133,58 +140,98 @@ def catalog_rows(reader, categories):
                normalized((row['Subjects'] or '') + ' ' + shelves))
 
 
-def refresh_catalog(connection, now):
-    with connection:
-        connection.execute('UPDATE catalog_state SET attempted=? WHERE id=1', (now,))
-    compressed = fetch(CATALOG_URL, CATALOG_MAX_BYTES, timeout=7)
+def build_catalog(destination, compressed, timestamp):
     with gzip.GzipFile(fileobj=BytesIO(compressed)) as stream:
         raw = stream.read(CATALOG_MAX_EXPANDED + 1)
     if len(raw) > CATALOG_MAX_EXPANDED:
         raise ValueError('Catálogo do Gutenberg acima do limite.')
-    with TextIOWrapper(BytesIO(raw), encoding='utf-8-sig', newline='') as stream:
+    with (TextIOWrapper(BytesIO(raw), encoding='utf-8-sig', newline='') as stream,
+          closing(sqlite3.connect(destination)) as connection, connection):
         reader = csv.DictReader(stream)
         fields = {'Text#', 'Type', 'Title', 'Language', 'Authors', 'Subjects', 'Bookshelves'}
         if not fields.issubset(reader.fieldnames or ()):
             raise ValueError('Formato do catálogo do Gutenberg inválido.')
-        with connection:
-            categories = set()
-            connection.execute('DELETE FROM catalog_books')
-            connection.execute('DELETE FROM catalog_categories')
-            connection.executemany('INSERT INTO catalog_books VALUES (?,?,?,?,?,?,?,?)', catalog_rows(reader, categories))
-            connection.executemany('INSERT INTO catalog_categories VALUES (?,?)', categories)
-            if not connection.execute('SELECT 1 FROM catalog_books LIMIT 1').fetchone():
-                raise ValueError('O catálogo do Gutenberg veio vazio.')
-            connection.execute('UPDATE catalog_state SET refreshed=? WHERE id=1', (now,))
+        connection.execute('''
+            CREATE TABLE catalog_books (
+                id INTEGER PRIMARY KEY, title TEXT, author TEXT, subject TEXT, language TEXT,
+                title_terms TEXT, title_author_terms TEXT, topic_terms TEXT)''')
+        connection.execute('''
+            CREATE TABLE catalog_categories (
+                book_id INTEGER NOT NULL, category TEXT NOT NULL, PRIMARY KEY(category,book_id)) WITHOUT ROWID''')
+        connection.execute('CREATE TABLE catalog_state (refreshed INT NOT NULL)')
+        categories = set()
+        connection.executemany('INSERT INTO catalog_books VALUES (?,?,?,?,?,?,?,?)', catalog_rows(reader, categories))
+        connection.executemany('INSERT INTO catalog_categories VALUES (?,?)', sorted(categories, key=lambda row: (row[1], row[0])))
+        if not categories:
+            raise ValueError('O catálogo do Gutenberg veio sem categorias.')
+        connection.execute('INSERT INTO catalog_state VALUES (?)', (timestamp,))
+
+
+def prepare_catalog():
+    if CATALOG_FILE.is_file():
+        return
+    CATALOG_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=CATALOG_FILE.parent, prefix='.gutenberg-base-') as target:
+        with gzip.open(CATALOG_SEED, 'rb') as source:
+            shutil.copyfileobj(source, target)
+        target.flush()
+        try:
+            os.link(target.name, CATALOG_FILE, follow_symlinks=False)
+        except FileExistsError:
+            pass
+
+
+def refresh_catalog():
+    attempt = CATALOG_FILE.with_suffix('.refresh')
+    try:
+        fd = os.open(attempt, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'r+b') as marker:
+            fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            last = os.fstat(marker.fileno())
+            now = int(time.time())
+            if last.st_size and now - last.st_mtime < CATALOG_RETRY:
+                return
+            marker.write(b'1')
+            marker.flush()
+            compressed = fetch(CATALOG_URL, CATALOG_MAX_BYTES, timeout=8)
+            with NamedTemporaryFile(dir=CATALOG_FILE.parent, prefix='.gutenberg-atualizacao-', delete=False) as stage:
+                destination = Path(stage.name)
+            try:
+                build_catalog(destination, compressed, now)
+                os.replace(destination, CATALOG_FILE)
+            finally:
+                destination.unlink(missing_ok=True)
+    except BlockingIOError:
+        pass
+    except (HTTPException, OSError, ValueError, EOFError, csv.Error, sqlite3.Error) as error:
+        if isinstance(error, HTTPError):
+            error.close()
+        logging.warning('Gutenberg: mantido o índice local após falha de atualização (%s).', error)
+    finally:
+        catalog_refresh_lock.release()
+
+
+def schedule_catalog_refresh():
+    global next_catalog_attempt
+    now = time.monotonic()
+    if now < next_catalog_attempt or not catalog_refresh_lock.acquire(blocking=False):
+        return
+    try:
+        next_catalog_attempt = now + CATALOG_RETRY
+        Thread(target=refresh_catalog, daemon=True, name='gutenberg-catalog').start()
+    except RuntimeError:
+        catalog_refresh_lock.release()
 
 
 def search_catalog(query, page, by_topic, category, categories_only):
-    CATALOG_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(CATALOG_FILE, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
-    os.close(fd)
-    with closing(sqlite3.connect(CATALOG_FILE, timeout=4)) as connection:
+    prepare_catalog()
+    # The installed index is immutable. Refreshes publish a separate complete file.
+    with closing(sqlite3.connect(CATALOG_FILE.as_uri() + '?mode=ro&immutable=1', uri=True)) as connection:
         connection.row_factory = sqlite3.Row
-        with connection:
-            connection.execute('''
-                CREATE TABLE IF NOT EXISTS catalog_books (
-                    id INTEGER PRIMARY KEY, title TEXT, author TEXT, subject TEXT, language TEXT,
-                    title_terms TEXT, title_author_terms TEXT, topic_terms TEXT)''')
-            connection.execute('''
-                CREATE TABLE IF NOT EXISTS catalog_categories (
-                    book_id INTEGER NOT NULL, category TEXT NOT NULL, PRIMARY KEY(category,book_id))''')
-            connection.execute('CREATE TABLE IF NOT EXISTS catalog_state (id INTEGER PRIMARY KEY, refreshed INT, attempted INT)')
-            connection.execute('INSERT OR IGNORE INTO catalog_state VALUES (1,0,0)')
-        refreshed, attempted = connection.execute('SELECT refreshed,attempted FROM catalog_state WHERE id=1').fetchone()
-        now = int(time.time())
-        if now - refreshed >= CATALOG_REFRESH and now - attempted >= CATALOG_RETRY:
-            try:
-                refresh_catalog(connection, now)
-                refreshed = now
-            except (HTTPException, OSError, ValueError, AttributeError, EOFError, csv.Error) as error:
-                if isinstance(error, HTTPError):
-                    error.close()
-        if not refreshed:
-            raise HTTPException(503, 'Catálogo do Gutenberg indisponível. Tente novamente.')
-        stale = now - refreshed >= CATALOG_REFRESH
+        refreshed = connection.execute('SELECT refreshed FROM catalog_state').fetchone()[0]
+        stale = time.time() - refreshed >= CATALOG_REFRESH
+        if stale:
+            schedule_catalog_refresh()
         if categories_only:
             groups = connection.execute('''
                 SELECT category AS name, count(*) AS total FROM catalog_categories
