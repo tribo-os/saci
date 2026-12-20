@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from fastapi import APIRouter, HTTPException
 
 router = APIRouter()
-from servidor import associacoes, gutenberg, leitor, remotos
+from servidor import associacoes, busca, gutenberg, leitor, remotos
 router.include_router(remotos.router)
 router.include_router(associacoes.router)
 router.include_router(leitor.router)
@@ -730,6 +730,7 @@ def edit_file(value:EditFile):
         finally:
             try:os.unlink(temp,dir_fd=fd)
             except FileNotFoundError:pass
+    busca.dirty.set()
     return {'ok':True}
 
 
@@ -767,6 +768,7 @@ def write_binary(value: BinaryWrite):
                 os.unlink(temp, dir_fd=fd)
             except FileNotFoundError:
                 pass
+    busca.dirty.set()
     saved = '/'.join(filter(None, (value.path.strip('/'), name)))
     return {'ok': True, 'path': saved, 'size': len(data)}
 

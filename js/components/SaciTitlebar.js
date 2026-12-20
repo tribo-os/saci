@@ -29,6 +29,9 @@ export class SaciTitlebar extends PajeElement {
         <div class="saci-tabstrip paje-tab-group" id="saci-tabstrip" role="tablist"></div>
 
         <div class="saci-titlebar-actions paje-tab-group">
+          <button type="button" class="saci-icon-btn" id="btn-reindex-home" aria-label="Reindexar Home" title="Reindexar Home">
+            <paje-symbol name="refresh" size="16" aria-hidden="true"></paje-symbol>
+          </button>
           <button type="button" class="saci-icon-btn" id="btn-shortcuts" title="Atalhos de teclado (F1)">
             <paje-symbol name="keyboard" size="16"></paje-symbol>
           </button>
@@ -105,6 +108,7 @@ export class SaciTitlebar extends PajeElement {
       this.renderTabs();
     });
 
+    this.listen(this.querySelector('#btn-reindex-home'), 'click', () => globalEventBus.emit('saci:reindex-home'));
     this.listen(this.querySelector('#btn-shortcuts'), 'click', () => {
       globalEventBus.emit('saci:toggle-shortcuts');
     });

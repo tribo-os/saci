@@ -541,3 +541,98 @@ saci-status-bar {
   border-radius: var(--paje-radius-full);
   background-color: var(--paje-color-primary);
 }
+
+.saci-search-anchor {
+  position: relative;
+  flex: 0 1 285px;
+  min-width: 135px;
+}
+
+.saci-search-advanced-toggle {
+  flex: none;
+  width: 25px;
+  height: 25px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--paje-radius-full);
+  color: var(--paje-color-text-muted);
+  cursor: pointer;
+}
+
+.saci-search-advanced-toggle:is(:hover,.is-active,[aria-expanded="true"]) {
+  background: var(--saci-hover-strong);
+  color: var(--paje-color-primary);
+}
+
+.saci-search-advanced {
+  position: absolute;
+  z-index: 30;
+  inset: calc(100% + 5px) 0 auto auto;
+  box-sizing: border-box;
+  width: min(490px, 90vw);
+  max-height: min(68vh, 490px);
+  overflow: auto;
+  padding: var(--paje-space-4);
+  border: 1px solid var(--paje-color-border);
+  border-radius: var(--paje-radius-md);
+  background: var(--saci-chrome);
+  box-shadow: var(--paje-shadow-lg);
+  animation: saci-search-open 140ms ease-out;
+}
+
+@keyframes saci-search-open {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .saci-search-advanced { animation: none; }
+}
+
+.saci-search-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--paje-space-2);
+}
+
+.saci-search-fields label {
+  min-width: 0;
+  display: grid;
+  align-content: end;
+  gap: var(--paje-space-1);
+  color: var(--paje-color-text-muted);
+  font-size: var(--saci-ui-size-sm);
+}
+
+.saci-search-fields :is(input, select) {
+  min-width: 0;
+  width: 100%;
+  min-height: 31px;
+  padding: 4px 6px;
+  border: 1px solid var(--paje-color-border);
+  border-radius: var(--paje-radius-sm);
+  background: var(--saci-sunken);
+  color: var(--paje-color-text);
+}
+
+.saci-search-wide { grid-column: 1 / -1; }
+
+.saci-search-advanced small {
+  display: block;
+  margin-top: var(--paje-space-2);
+  color: var(--paje-color-text-muted);
+}
+
+.saci-search-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--paje-space-2);
+  margin-top: var(--paje-space-3);
+}
+
+.saci-search-actions label { margin-inline-end: auto; }
+
+@media (max-width: 620px) {
+  .saci-search-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

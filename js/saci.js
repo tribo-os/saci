@@ -184,7 +184,9 @@ export class SaciApp {
         paneId: this.activePaneId,
         path: pane.currentPath,
         provider: pane.searchProvider,
-        query: pane.searchQuery
+        query: pane.searchQuery,
+        advanced: pane.supportsIndexedSearch,
+        filters: pane.searchFilters
       });
     }
   }
@@ -223,17 +225,38 @@ export class SaciApp {
       this.syncLocation();
     });
 
-    globalEventBus.on('saci:search', ({ paneId, path, provider, query }) => {
+    globalEventBus.on('saci:search', ({ paneId, path, provider, query, filters }) => {
       const pane = this.pane(paneId);
       if (paneId !== this.activePaneId || !pane || pane.currentPath !== path || pane.searchProvider !== provider) return;
-      pane.setSearch(query);
+      pane.setSearch(query, filters || null);
+    });
+
+    globalEventBus.on('saci:reindex-home', async () => {
+      if (this.reindexing) return;
+      this.reindexing = true;
+      try {
+        await workspaceFS.reindexHome();
+        PajeToast.show({type:'info', title:'Reindexando Home', message:'Atualizando o índice dos arquivos do Workspace.'});
+        let status = await workspaceFS.indexStatus();
+        while (status.active) {
+          await new Promise(resolve => setTimeout(resolve, 1200));
+          status = await workspaceFS.indexStatus();
+        }
+        if (status.error) throw Error(status.error);
+        PajeToast.show({type:'success', title:'Home reindexada', message:status.count.toLocaleString('pt-BR')+' arquivos e pastas no índice.'});
+        await this.refresh();
+      } catch (error) {
+        PajeToast.show({type:'error',title:'Reindexar Home',message:error.message});
+      } finally {
+        this.reindexing = false;
+      }
     });
 
     globalEventBus.on('saci:tag-search', (query) => {
       const pane = this.activePane;
       if (!pane) return;
       if (pane.searchProvider === 'gutenberg') this.navigate('Books');
-      pane.setSearch(query);
+      pane.setSearch(query, null);
       this.syncLocation();
     });
 

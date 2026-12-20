@@ -33,6 +33,8 @@ export class SaciFilePane extends PajeElement {
     this.paneId = 'primary';
     this.currentPath = '';
     this.searchQuery = '';
+    this.searchFilters = null;
+    this.searchIndexState = null;
     this.catalogPage = 1;
     this.catalogPaging = null;
     this.catalogTurn = null;
@@ -100,6 +102,8 @@ export class SaciFilePane extends PajeElement {
     const raw = String(path ?? '');
     this.currentPath = raw.startsWith('saci:') ? raw : normalizePath(raw);
     this.searchQuery = '';
+    this.searchFilters = null;
+    this.searchIndexState = null;
     this.catalogPage = 1;
     this.catalogSource = 'starter';
     this.catalogCategory = '';
@@ -109,9 +113,19 @@ export class SaciFilePane extends PajeElement {
     await this.reload();
   }
 
-  setSearch(query) {
-    if (query === this.searchQuery) return;
+  get supportsIndexedSearch() {
+    return !this.isVirtual && !this.currentPath.startsWith('@') && this.searchProvider === 'workspace';
+  }
+
+  get hasSearch() {
+    return Boolean(this.searchQuery || this.searchFilters);
+  }
+
+  setSearch(query, filters = null) {
+    if (query === this.searchQuery && JSON.stringify(filters) === JSON.stringify(this.searchFilters)) return;
     this.searchQuery = query;
+    this.searchFilters = this.supportsIndexedSearch ? filters : null;
+    this.searchIndexState = null;
     if (this.searchProvider === 'gutenberg' && query && (this.catalogSource === 'starter' ||
         (this.catalogSource === 'categories' && !this.catalogCategory))) {
       this.catalogSource = 'catalog';
@@ -128,6 +142,9 @@ export class SaciFilePane extends PajeElement {
     const sequence = ++this.loadSequence;
     this.catalogTurn = pageTurn;
     this.catalogRequest?.abort();
+    this.searchRequest?.abort();
+    clearTimeout(this.searchIndexTimer);
+    this.searchRequest = new AbortController();
     this.stopBookCovers?.();
     const catalog = this.querySelector('.saci-book-catalog');
     const remote = this.searchProvider === 'gutenberg';
@@ -153,7 +170,7 @@ export class SaciFilePane extends PajeElement {
 
     body.classList.add('is-loading');
     try {
-      const [entries, ancestors] = await Promise.all([this.fetchEntries(), this.fetchAncestors()]);
+      const [entries, ancestors] = await Promise.all([this.fetchEntries(this.searchRequest.signal), this.fetchAncestors()]);
       if (sequence !== this.loadSequence) return;
       this.entries = entries;
       this.ancestors = ancestors;
@@ -171,6 +188,11 @@ export class SaciFilePane extends PajeElement {
 
     this.renderEntries();
     this.renderHeader();
+    if (this.searchIndexState?.indexing && this.hasSearch) {
+      this.searchIndexTimer = setTimeout(() => {
+        if (this.isConnected && sequence === this.loadSequence) this.reload();
+      }, 1100);
+    }
 
     if (this.pendingSelection) {
       const path = this.pendingSelection;
@@ -200,6 +222,8 @@ export class SaciFilePane extends PajeElement {
   showCatalogCategory(category) {
     this.catalogCategory = category;
     this.searchQuery = '';
+    this.searchFilters = null;
+    this.searchIndexState = null;
     this.catalogPage = 1;
     this.selection.clear();
     this.focusPane();
@@ -468,7 +492,7 @@ export class SaciFilePane extends PajeElement {
    * virtuais reúnem itens soltos, então recaem na lista.
    */
   get supportsColumns() {
-    return !this.isVirtual && this.searchQuery.length < 2;
+    return !this.isVirtual && !this.hasSearch;
   }
 
   get inColumnMode() {
@@ -490,7 +514,7 @@ export class SaciFilePane extends PajeElement {
     })));
   }
 
-  async fetchEntries() {
+  async fetchEntries(signal) {
     if (this.currentPath === 'saci:recent' || this.currentPath === 'saci:starred') {
       const rows = await (this.currentPath === 'saci:recent' ? workspaceFS.recent(40) : workspaceFS.starred());
       const query = this.searchQuery.toLocaleLowerCase();
@@ -503,15 +527,18 @@ export class SaciFilePane extends PajeElement {
     });
     const query = this.searchQuery;
     const books = !options.showHidden && ['Books', 'Books/Gutenberg'].includes(path);
-    if (query.length >= 2 && (!books || query.toLowerCase().startsWith('tag:'))) {
-      return workspaceFS.search(query, path, options);
+    if (this.supportsIndexedSearch && this.hasSearch && (!books || this.searchFilters || /^tag:/i.test(query))) {
+      const result = await workspaceFS.searchIndex(query, path, options, this.searchFilters, signal);
+      if (!signal.aborted) this.searchIndexState = result;
+      return result.items;
     }
+    if (query && !books) return workspaceFS.search(query, path, options);
 
     const rows = await workspaceFS.list(path, options);
     const entries = await libraryRows(workspaceFS, path, rows, options.showHidden);
     if (!books) return entries;
 
-    const matches = query.length >= 2 ? entries.filter(entry =>
+    const matches = query ? entries.filter(entry =>
       [entry.displayName || entry.name, entry.bundle?.book?.author].some(text =>
         text?.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) : entries;
     return sortEntries(matches, options.sortBy, options.sortOrder);
@@ -537,11 +564,13 @@ export class SaciFilePane extends PajeElement {
     const banner = this.querySelector('#pane-banner');
     if (!banner) return;
 
-    if (!remote && this.searchQuery.length >= 2) {
+    if (!remote && this.hasSearch) {
       banner.hidden = false;
       banner.innerHTML = `
         <paje-symbol name="search" size="14"></paje-symbol>
-        <span>${pluralize(this.entries.length, 'resultado', 'resultados')} para <strong>${escapeHtml(this.searchQuery)}</strong></span>
+        <span>${this.searchIndexState?.limited ? 'Primeiros ' : ''}${pluralize(this.entries.length, 'resultado', 'resultados')}
+          ${this.searchQuery ? ` para <strong>${escapeHtml(this.searchQuery)}</strong>` : ' com os filtros atuais'}
+          ${this.searchIndexState?.indexing ? ' · Atualizando índice…' : ''}</span>
       `;
     } else if (this.isTrash && this.entries.length) {
       banner.hidden = false;
@@ -679,15 +708,15 @@ export class SaciFilePane extends PajeElement {
 
   emptyStateMarkup() {
     const virtual = VIRTUAL[this.currentPath];
-    const message = this.searchQuery.length >= 2
-      ? `Nenhum item corresponde a "${escapeHtml(this.searchQuery)}".`
+    const message = this.searchIndexState?.indexing ? 'Indexando arquivos…'
+      : this.hasSearch ? (this.searchQuery ? `Nenhum item corresponde a "${escapeHtml(this.searchQuery)}".` : 'Nenhum item corresponde aos filtros.')
       : (virtual ? virtual.empty : 'Esta pasta está vazia.');
 
     return `
       <div class="saci-empty">
-        <paje-icon name="${this.searchQuery ? 'search' : (virtual?.icon || 'files')}" size="56"></paje-icon>
+        <paje-icon name="${this.hasSearch ? 'search' : (virtual?.icon || 'files')}" size="56"></paje-icon>
         <p>${message}</p>
-        ${!virtual && !this.searchQuery ? '<span class="saci-empty-hint">Use o botão <strong>Novo</strong> ou solte arquivos aqui.</span>' : ''}
+        ${!virtual && !this.hasSearch ? '<span class="saci-empty-hint">Use o botão <strong>Novo</strong> ou solte arquivos aqui.</span>' : ''}
       </div>
     `;
   }
@@ -728,7 +757,7 @@ export class SaciFilePane extends PajeElement {
 
   /** Buscas e locais virtuais reúnem itens de pastas diferentes. */
   showsOrigin() {
-    return this.searchQuery.length >= 2 || this.currentPath.startsWith('saci:');
+    return this.hasSearch || this.currentPath.startsWith('saci:');
   }
 
   /** Nesses casos, saber de onde o item veio vale mais que o tamanho. */

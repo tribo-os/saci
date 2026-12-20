@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, URL
 from sqlalchemy.pool import NullPool
-from servidor import arquivos as fs
+from servidor import arquivos as fs, busca
 
 router = APIRouter(tags=['Workspace · Etiquetas'])
 lock = RLock()
@@ -84,7 +84,7 @@ def normalized(value):
 
 def allowed(path):
     parts = path.split('/')
-    return (parts[0] in fs.FOLDERS and len(parts) <= 128 and
+    return (len(parts) <= 128 and
             all(p and not p.startswith(('.', '@')) and '\x00' not in p and '\\' not in p for p in parts))
 
 
@@ -242,6 +242,33 @@ def search(all_of: str='', any_of: str='', exclude: str='', path: str=''):
         return decorate(c, rows)
 
 
+@router.on_event('startup')
+def start_file_index():
+    busca.start(fs, database, lock)
+
+
+@router.post('/busca')
+def workspace_search(options: busca.Search):
+    if options.path.startswith(('@', 'saci:')) or options.path.split('/', 1)[0] == '.Trash':
+        raise HTTPException(422, 'Escolha uma pasta local do Workspace.')
+    with fs.directory(fs.parts(options.path)):
+        pass
+    with lock, database().begin() as c:
+        return busca.search_index(c, options, normalized, decorate)
+
+
+@router.get('/busca/indice')
+def file_index_status():
+    with lock, database().connect() as c:
+        return busca.status(c)
+
+
+@router.post('/busca/reindexar', status_code=202)
+def reindex_home():
+    busca.reindex()
+    return {'ok': True}
+
+
 @router.get('/pastas')
 def folder(path: str=''):
     with lock, database().begin() as c:
@@ -270,6 +297,7 @@ def operate(op: fs.Operation):
                     for row in fs.trash_entries()}
         before = trash() if op.action in ('trash','restore') else {}
         result = fs.operate(op)
+        busca.dirty.set()
         target = None
         source = op.path
         if op.action == 'trash':

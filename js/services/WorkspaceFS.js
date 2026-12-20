@@ -773,6 +773,18 @@ class PajeWorkspace {
     }
     return this.list(path, { ...options, filter: terms });
   }
+  async searchIndex(query, path, options, filters, signal) {
+    let terms = query;
+    const advanced = { ...filters };
+    if (!advanced.match && /^tag:/i.test(terms)) {
+      advanced.tags = terms.slice(4);
+      terms = '';
+    }
+    const result = await request('busca','',{path,query:terms,hidden:options.showHidden,...advanced},signal);
+    return {...result,items:sortEntries(result.items, options.sortBy, options.sortOrder)};
+  }
+  reindexHome(){return request('busca/reindexar','',{});}
+  indexStatus(signal){return request('busca/indice','',undefined,signal);}
   collections(){return request('etiquetas/colecoes');}
   saveCollection(data){return request('etiquetas/colecoes','',data);}
   removeLabel(kind,name){return request('etiquetas/remover','',{kind,name});}

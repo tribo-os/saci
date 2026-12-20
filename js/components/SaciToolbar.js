@@ -62,12 +62,65 @@ export class SaciToolbar extends PajeElement {
           </button>
         </div>
 
-        <form class="saci-search" role="search">
+        <div class="saci-search-anchor">
+        <form class="saci-search" role="search" id="saci-search-form">
           <label for="saci-search-input" title="Buscar"><paje-symbol name="search" size="15" aria-hidden="true"></paje-symbol></label>
           <input type="search" id="saci-search-input" placeholder="Buscar nesta pasta"
                  autocomplete="off" spellcheck="false" maxlength="200" aria-label="Buscar nesta pasta" />
           <button type="button" class="saci-search-clear" id="btn-clear-search" hidden aria-label="Limpar busca" title="Limpar busca">✕</button>
+          <button type="button" class="saci-search-advanced-toggle" id="btn-search-advanced" hidden
+                  aria-expanded="false" aria-controls="saci-search-advanced" title="Busca avançada" aria-label="Busca avançada">
+            <paje-symbol name="filter" size="15" aria-hidden="true"></paje-symbol>
+          </button>
         </form>
+        <div id="saci-search-advanced" class="saci-search-advanced" hidden>
+          <div class="saci-search-fields">
+            <label>Nome<select form="saci-search-form" name="match">
+              <option value="contains">Contém</option><option value="starts">Começa com</option>
+              <option value="ends">Termina com</option><option value="exact">É igual a</option>
+              <option value="regex">Expressão regular</option>
+            </select></label>
+            <label>Tipo<select form="saci-search-form" name="kind">
+              <option value="all">Arquivos e pastas</option><option value="file">Apenas arquivos</option>
+              <option value="dir">Apenas pastas</option>
+            </select></label>
+            <label>Extensões<input form="saci-search-form" name="extensions" maxlength="200" placeholder=".txt, .pdf"></label>
+            <label>Data<select form="saci-search-form" name="date_kind">
+              <option value="mtime">Modificação</option><option value="birth">Criação</option>
+            </select></label>
+            <label>De<input type="date" form="saci-search-form" name="date_from"></label>
+            <label>Até<input type="date" form="saci-search-form" name="date_to"></label>
+            <label>Permissões<input form="saci-search-form" name="permissions" maxlength="4"
+                                     pattern="[0-7]{3,4}" inputmode="numeric" placeholder="Ex.: 640" list="saci-permission-options"></label>
+            <datalist id="saci-permission-options">
+              <option value="400" label="Dono pode ler"></option>
+              <option value="200" label="Dono pode escrever"></option>
+              <option value="100" label="Dono pode executar"></option>
+              <option value="040" label="Grupo pode ler"></option>
+              <option value="020" label="Grupo pode escrever"></option>
+              <option value="010" label="Grupo pode executar"></option>
+              <option value="004" label="Outros podem ler"></option>
+              <option value="002" label="Outros podem escrever"></option>
+              <option value="001" label="Outros podem executar"></option>
+            </datalist>
+            <label>Comparar permissões<select form="saci-search-form" name="permission_match">
+              <option value="contains">Incluir bits</option><option value="exact">Modo exato</option>
+            </select></label>
+            <label>Coleção<select form="saci-search-form" name="collection"><option value="">Qualquer coleção</option></select></label>
+            <label>Adicionar etiqueta<select id="saci-search-tag-picker"><option value="">Escolher etiqueta</option></select></label>
+            <label class="saci-search-wide">Etiquetas<input form="saci-search-form" name="tags" maxlength="500"
+                       placeholder="Pesquisa, |Pessoal, -Arquivado" aria-describedby="saci-search-tags-help">
+            </label>
+          </div>
+          <small id="saci-search-tags-help">Separe com vírgulas. Use | para qualquer uma e - para excluir.</small>
+          <small id="saci-search-regex-help" hidden>Use uma expressão POSIX no campo de busca. Exemplo <code>^relatorio.*[.]txt$</code></small>
+          <div class="saci-search-actions">
+            <label><input type="checkbox" name="recursive" form="saci-search-form" checked> Incluir subpastas</label>
+            <button type="button" class="saci-pill-btn" id="btn-search-reset">Limpar filtros</button>
+            <button type="submit" class="saci-pill-btn is-primary" form="saci-search-form">Buscar</button>
+          </div>
+        </div>
+        </div>
 
         <div class="saci-toolbar-group">
           <button type="button" class="saci-pill-btn is-primary" id="btn-new" title="Criar novo item">
@@ -256,6 +309,7 @@ export class SaciToolbar extends PajeElement {
       },
       { separator: true },
       { label: 'Sobre o Saci', icon:'info', action:()=>SaciDialog.about() },
+      { label: 'Reindexar Home', icon: 'refresh', action: () => globalEventBus.emit('saci:reindex-home') },
       { label: 'Atalhos de teclado', icon: 'keyboard', shortcut: 'F1', action: () => globalEventBus.emit('saci:toggle-shortcuts') },
       { label: 'Esvaziar a lixeira', icon: 'trash', action: () => globalEventBus.emit('saci:empty-trash') },
       { separator: true },
@@ -290,53 +344,142 @@ export class SaciToolbar extends PajeElement {
     });
 
     const searchInput = this.querySelector('#saci-search-input');
+    const form = searchInput.form;
     const clearButton = this.querySelector('#btn-clear-search');
+    const advancedButton = this.querySelector('#btn-search-advanced');
+    const advanced = this.querySelector('#saci-search-advanced');
+    const collection = form.elements.collection;
+    const tagPicker = this.querySelector('#saci-search-tag-picker');
+    const regexHelp = this.querySelector('#saci-search-regex-help');
     let debounce, context;
-    const submitSearch = () => {
+    const showRegexHelp = () => {
+      const regex = form.elements.match.value === 'regex';
+      regexHelp.hidden = !regex;
+      searchInput.placeholder = regex ? 'Digite a expressão regular' : (searchInput.getAttribute('aria-label') || 'Buscar nesta pasta');
+      if (regex) searchInput.setAttribute('aria-describedby', regexHelp.id);
+      else searchInput.removeAttribute('aria-describedby');
+    };
+    const toggleAdvanced = open => {
+      advanced.hidden = !open;
+      for (const field of advanced.querySelectorAll('input,select')) field.disabled = !open;
+      advancedButton.setAttribute('aria-expanded', String(open));
+      if (!open) return;
+      advanced.style.translate = '';
+      const bounds = advanced.getBoundingClientRect();
+      const shift = Math.max(0, 8 - bounds.left) - Math.max(0, bounds.right - innerWidth + 8);
+      if (shift) advanced.style.translate = shift + 'px';
+      workspaceFS.collections().then(groups => {
+        const selected = collection.value || context?.filters?.collection || '';
+        collection.replaceChildren(new Option('Qualquer coleção',''), ...groups.map(group => new Option(group.name, group.name)));
+        collection.value = selected;
+      }).catch(() => {});
+      workspaceFS.catalogTags().then(tags => {
+        tagPicker.replaceChildren(new Option('Escolher etiqueta',''), ...tags.map(tag => new Option(tag.name, tag.name)));
+      }).catch(() => {});
+    };
+    this.listen(tagPicker, 'change', () => {
+      if (!tagPicker.value) return;
+      const tags = form.elements.tags;
+      const existing = tags.value.split(',').map(tag => tag.trim()).filter(Boolean);
+      if (!existing.includes(tagPicker.value)) tags.value = [...existing, tagPicker.value].join(', ');
+      tagPicker.value = '';
+    });
+    const resetFields = () => {
+      const query = searchInput.value;
+      form.reset();
+      searchInput.value = query;
+      showRegexHelp();
+    };
+    const applySearch = (filters = context?.filters || null) => {
       clearTimeout(debounce);
-      if (context) globalEventBus.emit('saci:search', { ...context, query: searchInput.value.trim() });
+      if (context) {
+        const payload = { ...context, query: searchInput.value.trim(), filters };
+        context = payload;
+        advancedButton.classList.toggle('is-active', Boolean(filters));
+        clearButton.hidden = !payload.query && !filters;
+        globalEventBus.emit('saci:search', payload);
+      }
     };
     const clearSearch = () => {
       searchInput.value = '';
       clearButton.hidden = true;
-      submitSearch();
+      resetFields();
+      applySearch(null);
     };
 
     this.listen(searchInput, 'input', () => {
       clearButton.hidden = !searchInput.value;
       clearTimeout(debounce);
-      debounce = setTimeout(submitSearch, context?.provider === 'gutenberg' ? 450 : 160);
+      if (advanced.hidden) debounce = setTimeout(() => applySearch(), context?.provider === 'gutenberg' ? 450 : 160);
     });
-    this.listen(searchInput.form, 'submit', event => {
+    this.listen(form, 'submit', event => {
       event.preventDefault();
-      submitSearch();
+      if (advanced.hidden) return applySearch();
+      const filters = Object.fromEntries(new FormData(form));
+      filters.recursive = form.elements.recursive.checked;
+      for (const key of ['date_from', 'date_to']) {
+        if (!filters[key]) delete filters[key];
+      }
+      applySearch(filters);
+      toggleAdvanced(false);
+      searchInput.focus();
     });
     this.listen(searchInput, 'keydown', event => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        clearSearch();
-        searchInput.blur();
+        if (!advanced.hidden) toggleAdvanced(false);
+        else { clearSearch(); searchInput.blur(); }
       }
+    });
+    this.listen(advanced, 'keydown', event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      toggleAdvanced(false);
+      advancedButton.focus();
+    });
+    this.listen(advancedButton, 'click', () => {
+      clearTimeout(debounce);
+      toggleAdvanced(advanced.hidden);
+    });
+    this.listen(document,'pointerdown', event => {
+      if (!advanced.hidden && !event.target.closest('.saci-search-anchor')) toggleAdvanced(false);
+    });
+    this.listen(form.elements.match, 'change', showRegexHelp);
+    this.listen(this.querySelector('#btn-search-reset'), 'click', () => {
+      resetFields();
+      applySearch(null);
+      toggleAdvanced(false);
+      searchInput.focus();
     });
     this.listen(clearButton, 'click', () => {
       clearSearch();
+      toggleAdvanced(false);
       searchInput.focus();
     });
 
     globalEventBus.on('saci:search-context', next => {
-      if (context?.paneId === next.paneId && context.path === next.path &&
-          context.provider === next.provider && context.query === next.query) return;
+      const sameScope = context?.paneId === next.paneId && context.path === next.path && context.provider === next.provider;
+      if (sameScope && context.query === next.query && context.filters === next.filters) return;
       clearTimeout(debounce);
       context = next;
+      if (!sameScope) toggleAdvanced(false);
+      advancedButton.hidden = !next.advanced;
+      advancedButton.classList.toggle('is-active', Boolean(next.filters));
+      resetFields();
+      for (const [key,value] of Object.entries(next.filters || {})) {
+        if (key === 'recursive') form.elements.recursive.checked = value;
+        else if (key === 'collection' && value && !Array.from(collection.options).some(option => option.value === value)) {
+          collection.add(new Option(value,value,true,true));
+        } else if (form.elements[key]) form.elements[key].value = value;
+      }
+      showRegexHelp();
       const label = context.provider === 'gutenberg' ? 'Buscar no Projeto Gutenberg'
         : context.path.startsWith('saci:') || context.path === '.Trash' ? 'Buscar nestes itens'
         : context.path === 'Books' ? 'Buscar nos livros locais' : 'Buscar nesta pasta';
-      searchInput.placeholder = label;
       searchInput.setAttribute('aria-label', label);
-      this.querySelector('.saci-search').title = context.provider === 'gutenberg'
-        ? 'Buscar por título ou autor' : 'Buscar por nome ou use tag: para filtrar por etiqueta';
+      showRegexHelp();
       searchInput.value = context.query;
-      clearButton.hidden = !searchInput.value;
+      clearButton.hidden = !searchInput.value && !context.filters;
     });
 
     globalEventBus.on('saci:focus-search', () => {
