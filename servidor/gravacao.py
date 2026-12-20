@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 from tempfile import TemporaryFile
 from threading import Lock, Thread, Timer
@@ -62,13 +63,67 @@ def devices(pattern):
                   if re.fullmatch(pattern, p.name) and os.access(p, os.R_OK))
 
 
+def owner_authority(path):
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+            and not info.st_mode & 0o077)
+
+
+def xorg_session():
+    """Use the authenticated worker's Xorg environment or its own live kiosk profile."""
+    if os.geteuid() == 0:
+        raise HTTPException(403, 'A gravação roda na conta da sessão gráfica.')
+    xrandr = shutil.which('xrandr')
+    if not xrandr:
+        raise HTTPException(503, 'O xrandr é necessário para localizar a área de captura.')
+    supplied = os.environ.get('XAUTHORITY')
+    paths = [Path(supplied)] if supplied else []
+    if not supplied:
+        for directory in Path('/tmp').glob('tribo-xinit.*'):
+            try:
+                info = directory.lstat()
+            except OSError:
+                continue
+            if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077:
+                paths.append(directory / '.Xauthority')
+    display = os.environ.get('DISPLAY', ':0')
+    if not re.fullmatch(r':[0-9]+(?:\.[0-9]+)?', display):
+        raise HTTPException(503, 'A sessão Xorg local está indisponível.')
+    paths = [path for path in paths if path.is_absolute() and owner_authority(path)]
+    for authority in (*paths[:4], Path('/dev/null')):
+        env = {**os.environ, 'DISPLAY': display, 'XAUTHORITY': str(authority), 'LC_ALL': 'C'}
+        try:
+            result = subprocess.run([xrandr, '--current'], env=env, capture_output=True,
+                                    text=True, timeout=1.2, check=True)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        match = re.search(r'current (\d+) x (\d+)', result.stdout)
+        if match:
+            return env, (int(match[1]), int(match[2]))
+    raise HTTPException(503, 'O serviço do Saci não conseguiu acessar a sessão Xorg local.')
+
+
+def capture_status():
+    if not shutil.which('ffmpeg'):
+        return 'Instale o FFmpeg em Componentes da Loja.'
+    try:
+        xorg_session()
+    except HTTPException as exc:
+        return exc.detail
+    return ''
+
+
 @router.get('/config')
 def config(request: Request):
     authorize(request)
     with database() as db:
         scenes = [json.loads(row[0]) for row in db.execute('SELECT data FROM scenes ORDER BY name')]
+    reason = capture_status()
     return dict(scenes=scenes, audio=devices(r'dsp(?:[0-9]+(?:\.[0-9]+)?)?'),
-                camera=devices(r'video[0-9]+'), ready=bool(shutil.which('ffmpeg') and os.getenv('XAUTHORITY')))
+                camera=devices(r'video[0-9]+'), ready=not reason, reason=reason)
 
 
 @router.post('/cena')
@@ -89,15 +144,18 @@ def delete_scene(request: Request, scene: Scene):
 
 def command(capture):
     executable = shutil.which('ffmpeg')
-    display = os.getenv('DISPLAY', ':0')
-    if not executable or not os.getenv('XAUTHORITY') or not re.fullmatch(r':[0-9]+(?:\.[0-9]+)?', display):
-        raise HTTPException(503, 'FFmpeg ou acesso à sessão Xorg indisponível.')
+    if not executable:
+        raise HTTPException(503, 'Instale o FFmpeg em Componentes da Loja.')
+    env, (screen_width, screen_height) = xorg_session()
+    display = env['DISPLAY']
     if capture.audio and capture.audio not in devices(r'dsp(?:[0-9]+(?:\.[0-9]+)?)?'):
         raise HTTPException(422, 'Fonte de áudio indisponível.')
     if capture.camera and capture.camera not in devices(r'video[0-9]+'):
         raise HTTPException(422, 'Câmera indisponível.')
-    width = capture.width - capture.width % 2
-    height = capture.height - capture.height % 2
+    width = min(capture.width, screen_width - capture.x) & ~1
+    height = min(capture.height, screen_height - capture.y) & ~1
+    if width < 32 or height < 32:
+        raise HTTPException(422, 'O recorte está fora da área Xorg visível.')
     cmd = [executable, '-hide_banner', '-loglevel', 'warning', '-nostats',
            '-thread_queue_size', '64', '-f', 'x11grab', '-framerate', '30',
            '-video_size', f'{width}x{height}', '-i', f'{display}+{capture.x},{capture.y}']
@@ -113,8 +171,9 @@ def command(capture):
         cmd += ['-map', '0:v']
     if capture.audio:
         cmd += ['-map', f'{2 if capture.camera else 1}:a', '-c:a', 'aac']
-    return cmd + ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
-                  '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1']
+    cmd += ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+            '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1']
+    return cmd, env
 
 
 @contextmanager
@@ -181,7 +240,7 @@ def start(request: Request, capture: Capture):
     with lock:
         if active is not None:
             raise HTTPException(409, 'Já há uma gravação em andamento.')
-        cmd = command(capture)
+        cmd, env = command(capture)
         token = uuid4().hex[:10]
         name = re.sub(r'[/\\\x00-\x1f]', '-', capture.name).strip(' .') or 'Gravação'
         name = name.encode()[:120].decode(errors='ignore')
@@ -191,7 +250,7 @@ def start(request: Request, capture: Capture):
             log = TemporaryFile()
             os.mkdir(stage, 0o700, dir_fd=folder)
             try:
-                process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+                process = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
             except OSError as exc:
                 log.close()
                 os.rmdir(stage, dir_fd=folder)
