@@ -1,9 +1,12 @@
 """Pacotes locais. Publica o manifesto antes de retirar o arquivo avulso."""
 import base64, fcntl, io, json, os, re, secrets, stat, subprocess
 from pathlib import Path
+from textwrap import wrap
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile, ZipFile
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from servidor import arquivos as fs
+from servidor import arquivos as fs, epub
 from servidor.miniaturas import router, render, music, videos, images
 
 models={'.glb','.gltf','.obj','.stl','.ply','.fbx','.dae','.3ds','.3mf','.amf','.vtk','.xyz','.pcd','.usdz','.gcode','.wrl','.lwo','.md2','.vox'}
@@ -50,14 +53,17 @@ def number(value):
     return int(m[0]) if m else 0
 
 def finish(root,name,d,source,target):
-    from servidor.etiquetas import database
     a=os.stat(name,dir_fd=root,follow_symlinks=False)
     b=os.stat(name,dir_fd=d,follow_symlinks=False)
     if not stat.S_ISREG(a.st_mode) or not os.path.samestat(a,b):raise HTTPException(409,'Origem alterada.')
+    retarget_metadata(source,target)
+    os.unlink(name,dir_fd=root)
+
+def retarget_metadata(source,target):
+    from servidor.etiquetas import database
     with database().begin() as db:
         for table in ('links','seen'):
             db.exec_driver_sql('UPDATE OR IGNORE '+table+' SET path=? WHERE path=?',(target,source))
-    os.unlink(name,dir_fd=root)
 
 def link(src,name,dst):
     fs.vacant(dst,name)
@@ -79,6 +85,100 @@ def attach(root,name):
             return {'folder':'Videos/'+folder}
     return {'pending':True}
 
+def book_metadata(file, name, size):
+    try:
+        with ZipFile(file) as archive:
+            if epub.read_member(archive, 'mimetype', 64) != b'application/epub+zip':
+                raise ValueError()
+            _, package = epub.package(archive)
+        info = package.find('./{*}metadata')
+        title, author = (info.findtext('{*}title', ''), info.findtext('{*}creator', '')) if info is not None else ('', '')
+    except (BadZipFile, KeyError, ValueError, RuntimeError, ParseError, NotImplementedError) as error:
+        raise HTTPException(422, 'Não foi possível validar o EPUB.') from error
+    return dict(title=title.strip()[:500] or Path(name).stem, author=author.strip()[:500],
+                file=name, mime='application/epub+zip', size=size, cover='capa.jpg')
+
+
+def default_book_cover(title, author):
+    from PIL import Image, ImageDraw, ImageFont
+    image = Image.new('RGB', (400, 600), '#263731')
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((24, 24, 376, 576), outline='#c7a76e', width=2)
+    text = title.encode('ascii', 'replace').decode()
+    credit = author.encode('ascii', 'replace').decode()
+    try:
+        title_font = ImageFont.load_default(size=28)
+        author_font = ImageFont.load_default(size=16)
+    except TypeError:
+        title_font = author_font = ImageFont.load_default()
+    draw.multiline_text((44, 160), chr(10).join(wrap(text, width=20)[:8]), fill='#fff2d9', font=title_font, spacing=8)
+    draw.multiline_text((44, 480), chr(10).join(wrap(credit, width=34)[:3]), fill='#c7a76e', font=author_font)
+    result = io.BytesIO()
+    image.save(result, 'JPEG', quality=86)
+    return result.getvalue()
+
+
+@router.post('/pacotes/leitura')
+def organize_book(data: Import):
+    parts = fs.normal_path(data.path)
+    if len(parts) < 2 or any(part.startswith(('.', '@')) for part in parts) or Path(parts[-1]).suffix.lower() != '.epub':
+        raise HTTPException(400, 'Selecione um EPUB local do Workspace.')
+    name = parts[-1]
+    with fs.directory(parts[:-1]) as source, fs.directory(['Books']) as library:
+        fcntl.flock(library, fcntl.LOCK_EX)
+        info = os.stat(name, dir_fd=source, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 64 * 1024 * 1024:
+            raise HTTPException(422, 'Selecione um EPUB regular de até 64 MiB.')
+        if parts[0] == 'Books' and len(parts) > 2:
+            try:
+                if read_meta(source, 'livro.json').get('file') == name:
+                    return {'folder':'/'.join(parts[:-1]), 'file':name}
+            except (OSError, ValueError, AttributeError, HTTPException):
+                pass
+        with regular(source, name) as file:
+            meta = book_metadata(file, name, info.st_size)
+            file.seek(0)
+            try:
+                cover = render(file, '.epub')
+            except (ValueError, OSError, RuntimeError, BadZipFile, NotImplementedError):
+                cover = default_book_cover(meta['title'], meta['author'])
+
+        stem = re.sub(r'[/\\\x00-\x1f]', '-', meta['title']).strip(' .@') or 'Livro'
+        stem = stem.encode()[:210].decode(errors='ignore')
+        taken = set(os.listdir(library))
+        folder = stem
+        suffix = 2
+        while folder in taken:
+            folder = f'{stem} ({suffix})'
+            suffix += 1
+        stage = '.saci-livro-' + secrets.token_hex(12)
+        os.mkdir(stage, 0o700, dir_fd=library)
+        try:
+            with fs.directory(['Books', stage]) as dest:
+                fs.copy_item(source, name, dest, name)
+                atomic(dest, 'capa.jpg', cover)
+                atomic(dest, 'livro.json', json.dumps(meta, ensure_ascii=False, indent=2).encode())
+                current = os.stat(name, dir_fd=source, follow_symlinks=False)
+                if not os.path.samestat(info, current) or (info.st_size, info.st_mtime_ns) != (current.st_size, current.st_mtime_ns):
+                    raise HTTPException(409, 'O EPUB foi alterado durante a organização. Tente novamente.')
+                fs.vacant(library, folder)
+                os.rename(stage, folder, src_dir_fd=library, dst_dir_fd=library)
+        except Exception:
+            try:
+                fs.erase(library, stage)
+            except FileNotFoundError:
+                pass
+            raise
+
+        result = {'folder':'Books/'+folder, 'file':name}
+        try:
+            retarget_metadata(data.path, result['folder']+'/'+name)
+            os.unlink(name, dir_fd=source)
+        except Exception:
+            result['warning'] = 'O livro foi organizado. O arquivo original foi preservado.'
+        return result
+
+
 @router.post('/pacotes')
 def organize(data:Import):
     parts=fs.normal_path(data.path)
@@ -87,6 +187,7 @@ def organize(data:Import):
     stem,ext=os.path.splitext(name)
     ext=ext.lower()
     kind,extensions=formats[library]
+    if library=='Books' and ext=='.epub':return organize_book(data)
     with fs.directory([library]) as root:
         fcntl.flock(root,fcntl.LOCK_EX)
         if not stat.S_ISREG(os.stat(name,dir_fd=root,follow_symlinks=False).st_mode):return {}

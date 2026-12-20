@@ -239,6 +239,11 @@ export class SaciApp {
     const openFile = async entry => {
       try {
         document.querySelector('saci-preview-panel :is(audio,video)')?.pause();
+        if (/\.epub$/i.test(entry.path) && !/^Books\/.+\/.+\.epub$/i.test(entry.path)) {
+          PajeToast.show({type:'info',title:'Organizar para leitura',
+            message:'No menu do EPUB, use Organizar para leitura para preparar o livro na biblioteca.'});
+          return;
+        }
         await fileRequest(entry.path);
       } catch(error) {
         PajeToast.show({type:'error', title:'Abrir arquivo', message:error.message});
@@ -507,6 +512,20 @@ export class SaciApp {
       });
     });
 
+    globalEventBus.on('saci:organize-books', async ({paths,paneId}) => {
+      const result = await this.run(async()=>{
+        const books=[];
+        for(const path of paths)books.push(await workspaceFS.organizeBook(path));
+        return books;
+      });
+      if(!result?.length)return;
+      const first=result[0];
+      await this.navigate('Books',{paneId});
+      this.pane(paneId)?.selectByPath(first.folder);
+      const warning=result.find(book=>book.warning)?.warning;
+      PajeToast.show({type:warning?'info':'success',title:'Livros organizados',
+        message:warning||'Os EPUBs estão disponíveis na biblioteca Livros.'});
+    });
     globalEventBus.on('saci:package-files', ({paths,destination})=>this.run(async()=>{
       const sub=x=>Number(/\.(srt|vtt|ass|ssa)$/i.test(x));
       for(const path of [...paths].sort((a,b)=>sub(a)-sub(b)))await workspaceFS.packageImport(path,destination,{},true);

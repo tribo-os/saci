@@ -802,6 +802,7 @@ class PajeWorkspace {
   mkdir(path,name){return this.op('mkdir',path,{name});}
   createFile(path,name,content=''){return this.op('create',path,{name,content});}
   rename(path,name){return this.op('rename',path,{name});}
+  organizeBook(path){return request('pacotes/leitura','',{path});}
   async packageImport(path,destination,result,explicit=false){
     if(!['Music','Videos','Books','Pictures','Models3D'].includes(destination) ||
       !explicit&&path.split('/').slice(0,-1).join('/')===destination)return result;

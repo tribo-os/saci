@@ -876,8 +876,12 @@ export class SaciFilePane extends PajeElement {
       ];
     }
 
+    const canOrganizeBooks = selected.length && selected.every(item =>
+      item.type==='file' && !item.path.startsWith('@') && /\.epub$/i.test(item.path));
     return [
-      ...(['Music','Books','Videos','Pictures','Models3D'].includes(this.currentPath)&&selected.every(x=>x.type==='file')&&paths.length?
+      ...(canOrganizeBooks ? [{label:'Organizar para leitura',icon:'package',
+        action:()=>globalEventBus.emit('saci:organize-books',{paths,paneId:this.paneId})}] : []),
+      ...(!canOrganizeBooks&&['Music','Books','Videos','Pictures','Models3D'].includes(this.currentPath)&&selected.every(x=>x.type==='file')&&paths.length?
         [{label:'Organizar em pacote',icon:'package',action:()=>globalEventBus.emit('saci:package-files',{paths,destination:this.currentPath})}]:[]),
       { label: 'Abrir', icon: 'chevron-right', shortcut: 'Enter', action: () => this.open(entry) },
       ...(entry.type === 'dir' ? [{ label: 'Abrir em nova aba', icon: 'plus', action: () => globalEventBus.emit('saci:tab-new', entry.path) }] : []),

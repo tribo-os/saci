@@ -22,7 +22,11 @@ router = APIRouter()
 from servidor import gutenberg, remotos
 router.include_router(remotos.router)
 ACCOUNT = pwd.getpwuid(os.geteuid())
-WORKSPACE = str(Path(ACCOUNT.pw_dir).parent/'Workspace' if Path(ACCOUNT.pw_dir).name == 'system' else Path(ACCOUNT.pw_dir)/'pajeWorkspace')
+HOME = Path(ACCOUNT.pw_dir)
+CANONICAL_WORKSPACE = (HOME.parent if HOME.name == 'system' else HOME) / 'Workspace'
+LEGACY_WORKSPACE = HOME / 'pajeWorkspace'
+WORKSPACE = str(LEGACY_WORKSPACE if not os.path.lexists(CANONICAL_WORKSPACE) and LEGACY_WORKSPACE.is_dir()
+                else CANONICAL_WORKSPACE)
 from servidor.biblioteca import music_router
 router.include_router(music_router(WORKSPACE, Path(ACCOUNT.pw_dir)/".cache/paje"))
 FOLDERS = ('Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Projects', 'Videos', 'Books', 'Models3D')

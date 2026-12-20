@@ -6,7 +6,7 @@ import stat
 
 from fastapi import APIRouter, HTTPException, Response
 from servidor import remotos
-from servidor.arquivos import WORKSPACE
+from servidor.arquivos import open_workspace
 
 picker = APIRouter(prefix="/seletor")
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -22,7 +22,7 @@ def visible(name):
 def directory(path):
     fd = None
     try:
-        fd = os.open(WORKSPACE, DIR)
+        fd = open_workspace()
         for name in path.split("/") if path else ():
             if not visible(name):
                 raise HTTPException(403)
