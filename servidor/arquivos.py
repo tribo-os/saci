@@ -14,7 +14,7 @@ import json
 import uuid
 from contextlib import ExitStack
 from typing import Literal
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, HTTPException
 
@@ -844,3 +844,48 @@ def git_history(path: str):
         raise HTTPException(403, 'Selecione uma pasta de projeto.')
     return history(directory, names)
 
+
+
+class OpenReport(BaseModel):
+    path: str = Field(max_length=2048)
+    reason: Literal['missing-file', 'missing-handler']
+    mime: str = Field(default='', max_length=130)
+    matches: list[str] = Field(default_factory=list, max_length=32)
+    catalog_checked: bool = False
+
+
+@router.post('/relatorios/abertura')
+def report_open_file(data: OpenReport):
+    names = normal_path(data.path)
+    if not names or any(name.startswith(('.', '@')) for name in names):
+        raise HTTPException(400, 'Selecione um arquivo do Workspace.')
+
+    def line(value):
+        return ''.join(ch for ch in value if ch.isprintable()).strip()
+
+    reason = ('O arquivo não foi encontrado no caminho informado.' if data.reason == 'missing-file'
+              else 'Nenhum aplicativo compatível está associado a este tipo de arquivo.')
+    content = ['Relatório de abertura de arquivo', '', f'Arquivo: {line(data.path)}',
+               f'Formato: {line(data.mime) or "MIME não identificado"}', reason, '']
+    if data.matches:
+        content += ['Aplicativos encontrados no catálogo da Loja:'] + ['- '+line(name)[:180] for name in data.matches]
+    elif data.catalog_checked:
+        content.append('Nenhum aplicativo compatível foi encontrado no catálogo sincronizado.')
+    else:
+        content.append('A consulta ao catálogo não estava disponível.')
+    content += ['', 'Próximos passos:']
+    if data.reason == 'missing-file':
+        content.append('- Localize o arquivo no Workspace e tente abri-lo pelo caminho atual.')
+    content += ['- Consulte a Loja e, se houver um leitor instalado, use Configurações > Aplicativos padrão > Tipos MIME.',
+                '- Para integrar um aplicativo, declare os formatos aceitos em mimeTypes no tribo.json e implemente a abertura pelo Evento de arquivos do desktop.']
+    name = 'relatorio-abertura-' + datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:8] + '.txt'
+    with directory([]) as fd:
+        try:
+            os.mkdir('Documents',0o700,dir_fd=fd)
+        except FileExistsError:
+            pass
+    with directory(['Documents']) as fd:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(name,flags,0o600,dir_fd=fd),'w',encoding='utf-8') as output:
+            output.write('\n'.join(content)+'\n')
+    return {'path':'Documents/'+name}

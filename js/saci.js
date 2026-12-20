@@ -47,6 +47,7 @@ import './components/SaciTerminal.js';
 import './components/SaciContextMenu.js';
 import { remoteLabel } from './components/SaciRemote.js';
 import { SaciDialog } from './components/SaciDialog.js';
+import {desktopOrigin} from '../../../paje-ui/js/core/TriboOrigin.js';
 import {bindAssociations,fileRequest} from './services/Associations.js';
 import './components/SaciShortcuts.js';
 
@@ -236,15 +237,65 @@ export class SaciApp {
       this.syncLocation();
     });
 
+    async function compatibleApps(path) {
+      const origin = location.protocol==='https:' ? location.origin : desktopOrigin();
+      const url = new URL('/api/loja/apps/compatibilidade',origin);
+      if(url.protocol==='http:'&&url.hostname==='localhost')url.hostname='127.0.0.1';
+      url.searchParams.set('nome',basenameOf(path));
+      const response = await fetch(url,{credentials:'include',cache:'no-store'});
+      if(!response.ok)throw Error('Catálogo de compatibilidade indisponível.');
+      return response.json();
+    }
+
+    async function reportUnavailable(entry, reason, catalog) {
+      const {path}=await workspaceFS.openReport({path:entry.path,reason,mime:catalog?.mime||'',
+        matches:catalog?.apps?.map(app=>app.nome).slice(0,32)||[],catalog_checked:Boolean(catalog)});
+      PajeToast.show({type:'info',title:'Relatório salvo em Documentos',message:basenameOf(path)});
+      return path;
+    }
+
+    async function showMissingHandler(entry, originalError) {
+      const associations = await fileRequest().catch(()=>null);
+      if (!associations || entry.path.startsWith('@')) throw originalError;
+      const extension = basenameOf(entry.path).split('.').pop()?.toLowerCase();
+      const registered = Object.values(associations.types||{}).find(type=>type.extensions.includes(extension));
+      if(registered?.handler)throw originalError;
+      const catalog=await compatibleApps(entry.path);
+      if(!catalog.apps.length){
+        await reportUnavailable(entry,'missing-handler',catalog);
+        return;
+      }
+      const confirmed = await SaciDialog.confirm({
+        title:'Aplicativos compatíveis na Loja',
+        message:catalog.apps.map(app=>app.nome).join(', '),
+        confirmText:'Abrir Loja',cancelText:'Fechar',icon:'info'
+      });
+      if(confirmed){
+        const url=new URL('/loja/',desktopOrigin());
+        url.searchParams.set('mime',catalog.mime);
+        window.open(url.href,'_blank','noopener');
+      }
+    }
+
     const openFile = async entry => {
       try {
         document.querySelector('saci-preview-panel :is(audio,video)')?.pause();
+        if(!entry.path.startsWith('@')){
+          try{await workspaceFS.stat(entry.path)}
+          catch(error){
+            if(error.status!==404)throw error;
+            const catalog=await compatibleApps(entry.path).catch(()=>null);
+            await reportUnavailable(entry,'missing-file',catalog);
+            return;
+          }
+        }
         if (/\.epub$/i.test(entry.path) && !/^Books\/.+\/.+\.epub$/i.test(entry.path)) {
           PajeToast.show({type:'info',title:'Organizar para leitura',
             message:'No menu do EPUB, use Organizar para leitura para preparar o livro na biblioteca.'});
           return;
         }
-        await fileRequest(entry.path);
+        try{await fileRequest(entry.path)}
+        catch(error){await showMissingHandler(entry,error)}
       } catch(error) {
         PajeToast.show({type:'error', title:'Abrir arquivo', message:error.message});
       }
