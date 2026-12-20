@@ -313,6 +313,25 @@ def read(path):
     except UnicodeDecodeError:pass
     fail('Formato indisponível para prévia remota.',415)
 
+
+def read_chunk(path, size, offset, limit):
+    _, session, relative=remote_path(path)
+    if not relative:
+        fail('Selecione um arquivo remoto.')
+    entry=item(path)
+    if entry['type']!='file' or entry['size']!=size:
+        fail('O arquivo remoto mudou. Selecione-o novamente.',409)
+    count=min(limit,size-offset)
+    if not count:
+        return b''
+    data=run(['cat',target(session,relative),'--config',session['config'],
+              '--offset',str(offset),'--count',str(count),
+              '--contimeout','3s','--timeout','5s','--retries','1','--low-level-retries','1'],
+             session['env'],True)
+    if len(data)!=count:
+        fail('O arquivo remoto mudou durante a leitura.',409)
+    return data
+
 # A local S3-compatible gateway for the six designated libraries. It never
 # publishes Downloads, Projects, the desktop, or account configuration.
 LIBRARY_NAMES={'Pictures':'pictures','Music':'music','Videos':'videos','Documents':'documents','Books':'books','Models3D':'models-3d'}
