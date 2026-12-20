@@ -13,8 +13,7 @@ import sqlite3
 import stat
 import subprocess
 from tempfile import TemporaryFile
-from threading import Lock, Thread, Timer
-from time import monotonic
+from threading import Condition, Lock, Thread, Timer
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
@@ -23,7 +22,7 @@ from pydantic import BaseModel, Field
 router = APIRouter(prefix='/gravacao')
 lock = Lock()
 active = None
-camera_pipe = None
+feeds = {}
 last = {'state': 'idle'}
 
 
@@ -32,6 +31,18 @@ class Rectangle(BaseModel):
     y: int = Field(ge=0, le=16384)
     width: int = Field(ge=32, le=16384)
     height: int = Field(ge=32, le=16384)
+
+
+class Layer(BaseModel):
+    id: str = Field(pattern='^[0-9a-f]{32}$')
+    kind: str = Field(pattern='^(desktop|region|crop|window|camera)$')
+    source: str = Field(default='', max_length=160)
+    region: Rectangle | None = None
+    left: int = Field(default=0, ge=0, le=999)
+    top: int = Field(default=0, ge=0, le=999)
+    w: int = Field(default=1000, ge=20, le=1000)
+    h: int = Field(default=1000, ge=20, le=1000)
+    preview: bool = True
 
 
 class Scene(BaseModel):
@@ -43,11 +54,16 @@ class Scene(BaseModel):
     volume: int = Field(default=100, ge=0, le=150)
     audio: str = Field(default='', max_length=30)
     camera: str = Field(default='', max_length=30)
+    layers: list[Layer] | None = Field(default=None, max_length=8)
     position: str = Field(default='right', pattern='^(left|right)$')
 
 
 class Capture(Scene, Rectangle):
     pass
+
+
+class Composition(Scene):
+    layers: list[Layer] = Field(min_length=1, max_length=8)
 
 
 class Preview(Rectangle):
@@ -182,11 +198,11 @@ def delete_scene(request: Request, scene: Scene):
     return {'ok': True}
 
 
-def capture_input(rect, *, preview=False):
+def capture_input(rect, *, preview=False, session=None):
     executable = shutil.which('ffmpeg')
     if not executable:
         raise HTTPException(503, 'Instale o FFmpeg em Componentes da Loja.')
-    env, (screen_width, screen_height) = xorg_session()
+    env, (screen_width, screen_height) = session or xorg_session()
     width = min(rect.width, screen_width - rect.x) & ~1
     height = min(rect.height, screen_height - rect.y) & ~1
     if width < 32 or height < 32:
@@ -228,21 +244,72 @@ def preview(request: Request, rect: Preview):
     return {'jpeg': b64encode(result.stdout).decode('ascii')}
 
 
+def browser_input(fd):
+    return ['-thread_queue_size', '8', '-probesize', '32', '-analyzeduration', '0',
+            '-use_wallclock_as_timestamps', '1', '-f', 'image2pipe', '-framerate', '12',
+            '-c:v', 'mjpeg', '-i', f'pipe:{fd}']
+
+
+def audio_input(source):
+    if not source:
+        return []
+    if source not in ({item['value'] for item in audio_inputs()}
+                      | set(devices(r'dsp(?:[0-9]+(?:\.[0-9]+)?)?'))):
+        raise HTTPException(422, 'Fonte de áudio indisponível.')
+    return ['-thread_queue_size', '256', '-f', 'oss', '-i', '/dev/' + source]
+
+
+ENCODER = ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+           '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1']
+
+
+def composition_command(scene, readers):
+    executable = shutil.which('ffmpeg')
+    if not executable:
+        raise HTTPException(503, 'Instale o FFmpeg em Componentes da Loja.')
+    needs_screen = any(layer.kind in {'desktop', 'region', 'crop'} for layer in scene.layers)
+    session = xorg_session() if needs_screen else None
+    env = session[0] if session else os.environ.copy()
+    width, height = (1080, 1920) if scene.format == 'portrait' else (1920, 1080)
+    cmd = [executable, '-hide_banner', '-loglevel', 'error', '-nostats',
+           '-filter_threads', '1', '-filter_complex_threads', '1',
+           '-re', '-f', 'lavfi', '-i', f'color=black:size={width}x{height}:rate=30']
+    filters = ['[0:v]setpts=PTS-STARTPTS[base0]']
+    for index, layer in enumerate(scene.layers, 1):
+        left = min(layer.left, 1000 - layer.w) * width // 1000
+        top = min(layer.top, 1000 - layer.h) * height // 1000
+        w = (layer.w * width // 1000) & ~1
+        h = (layer.h * height // 1000) & ~1
+        if layer.id in readers:
+            cmd += browser_input(readers[layer.id])
+        elif layer.kind == 'camera':
+            if layer.source not in devices(r'video[0-9]+'):
+                raise HTTPException(422, 'Uma câmera da cena está indisponível.')
+            cmd += ['-thread_queue_size', '8', '-f', 'v4l2', '-i', '/dev/' + layer.source]
+        else:
+            if not layer.region or layer.kind not in {'desktop', 'region', 'crop'}:
+                raise HTTPException(422, 'Uma fonte da cena não está conectada.')
+            screen, _, _ = capture_input(layer.region, session=session)
+            cmd += screen[screen.index('-thread_queue_size'):]
+        filters.append(f'[{index}:v]setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease:'
+                       f'force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[layer{index}]')
+        filters.append(f'[base{index - 1}][layer{index}]overlay={left}:{top}:eof_action=pass[base{index}]')
+    cmd += audio_input(scene.audio)
+    cmd += ['-filter_complex', ';'.join(filters), '-map', f'[base{len(scene.layers)}]']
+    if scene.audio:
+        cmd += ['-map', f'{len(scene.layers) + 1}:a', '-af', f'volume={scene.volume / 100}', '-c:a', 'aac']
+    return cmd + ENCODER, env
+
+
 def command(capture, camera_fd=None):
     cmd, env, width = capture_input(capture)
-    if capture.audio and capture.audio not in ({item['value'] for item in audio_inputs()}
-                                                | set(devices(r'dsp(?:[0-9]+(?:\.[0-9]+)?)?'))):
-        raise HTTPException(422, 'Fonte de áudio indisponível.')
     if capture.camera and camera_fd is None and capture.camera not in devices(r'video[0-9]+'):
         raise HTTPException(422, 'Câmera indisponível.')
     if camera_fd is not None:
-        cmd += ['-thread_queue_size', '8', '-probesize', '32', '-analyzeduration', '0',
-                '-use_wallclock_as_timestamps', '1', '-f', 'image2pipe', '-framerate', '12',
-                '-c:v', 'mjpeg', '-i', f'pipe:{camera_fd}']
+        cmd += browser_input(camera_fd)
     elif capture.camera:
         cmd += ['-thread_queue_size', '8', '-f', 'v4l2', '-i', '/dev/' + capture.camera]
-    if capture.audio:
-        cmd += ['-thread_queue_size', '256', '-f', 'oss', '-i', '/dev/' + capture.audio]
+    cmd += audio_input(capture.audio)
     filters = []
     video = '[0:v]'
     if capture.camera:
@@ -261,9 +328,7 @@ def command(capture, camera_fd=None):
     if capture.audio:
         cmd += ['-map', f'{2 if capture.camera else 1}:a', '-af', f'volume={capture.volume / 100}',
                 '-c:a', 'aac']
-    cmd += ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
-            '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1']
-    return cmd, env
+    return cmd + ENCODER, env
 
 
 @contextmanager
@@ -297,6 +362,8 @@ def record(process, log, folder, stage, title, scene):
                 raise RuntimeError(log.read().decode(errors='replace').strip() or 'FFmpeg encerrou sem gerar vídeo.')
             meta = dict(title=title, file='gravacao.mp4', scene=scene.name, source=scene.source,
                         size=target.tell(), mime='video/mp4')
+            if scene.layers:
+                meta['layers'] = [layer.model_dump() for layer in scene.layers]
             target.seek(0)
             try:
                 cover = render(target, '.mp4')
@@ -320,48 +387,81 @@ def record(process, log, folder, stage, title, scene):
             os.close(stage_fd)
         os.close(folder)
         with lock:
-            close_camera()
+            close_feeds()
             active, last = None, result or {'state': 'error', 'detail': 'Falha ao finalizar a gravação.'}
 
 
-def close_camera():
-    global camera_pipe
-    if camera_pipe is not None:
-        os.close(camera_pipe)
-        camera_pipe = None
+class BrowserFeed:
+    def __init__(self, writer):
+        self.writer = writer
+        self.condition = Condition()
+        self.frame = None
+        self.closed = False
+        os.set_blocking(writer, False)
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            self.condition.notify()
+
+    def enqueue(self, frame):
+        with self.condition:
+            if self.closed:
+                raise HTTPException(409, 'A fonte de vídeo foi encerrada.')
+            self.frame = frame
+            self.condition.notify()
+
+    def pump(self):
+        try:
+            while True:
+                with self.condition:
+                    self.condition.wait_for(lambda: self.closed or self.frame is not None)
+                    if self.closed:
+                        return
+                    frame, self.frame = memoryview(self.frame), None
+                while frame and not self.closed:
+                    if select.select([], [self.writer], [], .2)[1]:
+                        try:
+                            frame = frame[os.write(self.writer, frame):]
+                        except BlockingIOError:
+                            continue
+        except OSError:
+            self.close()
+        finally:
+            os.close(self.writer)
+
+
+def close_feeds():
+    for feed in feeds.values():
+        feed.close()
+    feeds.clear()
 
 
 class CameraFrame(BaseModel):
     jpeg: str = Field(min_length=4, max_length=400000)
+    layer: str = Field(default='legacy', pattern='^(legacy|[0-9a-f]{32})$')
 
 
 @router.post('/camera')
 def feed_camera(request: Request, frame: CameraFrame):
     authorize(request)
     try:
-        data = memoryview(b64decode(frame.jpeg, validate=True))
+        data = b64decode(frame.jpeg, validate=True)
     except (Base64Error, ValueError) as exc:
-        raise HTTPException(422, 'Quadro da câmera inválido.') from exc
-    if bytes(data[:2]) != b'\xff\xd8' or bytes(data[-2:]) != b'\xff\xd9':
-        raise HTTPException(422, 'Quadro da câmera inválido.')
+        raise HTTPException(422, 'Quadro da fonte inválido.') from exc
+    if not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
+        raise HTTPException(422, 'Quadro da fonte inválido.')
     with lock:
-        if camera_pipe is None or active is None or last['state'] != 'recording':
-            raise HTTPException(409, 'A gravação da câmera foi encerrada.')
-        deadline = monotonic() + 1.5
-        try:
-            while data:
-                if not select.select([], [camera_pipe], [], max(0, deadline - monotonic()))[1]:
-                    raise TimeoutError()
-                data = data[os.write(camera_pipe, data):]
-        except OSError as exc:
-            close_camera()
-            raise HTTPException(503, 'O FFmpeg deixou de receber os quadros da câmera.') from exc
+        feed = feeds.get(frame.layer)
+        if not feed or active is None or last['state'] != 'recording':
+            raise HTTPException(409, 'A gravação da fonte foi encerrada.')
+        feed.enqueue(data)
     return {'ok': True}
 
 
 @router.post('/iniciar')
-def start(request: Request, capture: Capture):
-    global active, camera_pipe, last
+def start(request: Request, capture: Capture | Composition):
+    global active, last
     authorize(request)
     with lock:
         if active is not None:
@@ -372,20 +472,28 @@ def start(request: Request, capture: Capture):
         title = name + datetime.now().strftime(' %Y-%m-%d %H-%M-%S ') + token
         stage = '.gravacao-' + token
         with tutorial_folder() as folder:
-            reader, writer = os.pipe() if capture.camera == 'browser' else (None, None)
+            group = isinstance(capture, Composition)
+            if group and len({layer.id for layer in capture.layers}) != len(capture.layers):
+                raise HTTPException(422, 'Cada fonte da cena precisa de uma identidade única.')
+            keys = ([layer.id for layer in capture.layers if layer.kind == 'window'
+                     or (layer.kind == 'camera' and layer.source == 'browser')]
+                    if group else ['legacy'] if capture.camera == 'browser' else [])
+            pipes = {}
             log = None
             stage_created = False
             try:
-                if writer is not None:
-                    os.set_blocking(writer, False)
-                cmd, env = command(capture, reader)
+                for key in keys:
+                    pipes[key] = os.pipe()
+                readers = {key: pair[0] for key, pair in pipes.items()}
+                cmd, env = (composition_command(capture, readers) if group
+                            else command(capture, readers.get('legacy')))
                 log = TemporaryFile()
                 os.mkdir(stage, 0o700, dir_fd=folder)
                 stage_created = True
                 process = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                           stderr=log, pass_fds=() if reader is None else (reader,))
+                                           stderr=log, pass_fds=tuple(readers.values()))
             except (OSError, HTTPException) as exc:
-                if writer is not None:
+                for _, writer in pipes.values():
                     os.close(writer)
                 if log is not None:
                     log.close()
@@ -395,9 +503,12 @@ def start(request: Request, capture: Capture):
                     raise
                 raise HTTPException(503, 'Não foi possível iniciar o FFmpeg.') from exc
             finally:
-                if reader is not None:
+                for reader, _ in pipes.values():
                     os.close(reader)
-            camera_pipe = writer
+            for key, (_, writer) in pipes.items():
+                feed = BrowserFeed(writer)
+                feeds[key] = feed
+                Thread(target=feed.pump, daemon=True).start()
             active, last = process, {'state': 'recording'}
             Thread(target=record, args=(process, log, os.dup(folder), stage, title, capture), daemon=True).start()
         return last
@@ -422,7 +533,7 @@ def stop(request: Request):
     with lock:
         if active and last['state'] == 'recording':
             last = {'state': 'finishing'}
-            close_camera()
+            close_feeds()
             try:
                 with active.stdin as control:
                     control.write(b'q\n')
