@@ -13,7 +13,7 @@ import { PajeElement } from '../../../../paje-ui/js/core/PajeElement.js';
 import { globalEventBus } from '../../../../paje-ui/js/core/EventBus.js';
 import { SaciContextMenu } from './SaciContextMenu.js';
 import { saciState } from '../services/SaciState.js';
-import { workspaceFS, normalizePath, parentOf } from '../services/WorkspaceFS.js';
+import { workspaceFS, normalizePath, parentOf, sortEntries } from '../services/WorkspaceFS.js';
 import { GUTENBERG_PATH, gutenbergBooks, gutenbergCover, downloadGutenbergBook } from '../services/BookCatalog.js';
 import { fileIconMarkup, iconForEntry, symbolOf, kindOf, accentOf, isImageLike, familyOf } from '../services/FileIcons.js';
 import { detectProject } from '../services/ProjectTypes.js';
@@ -36,6 +36,7 @@ export class SaciFilePane extends PajeElement {
     this.catalogPage = 1;
     this.catalogDownloaded = false;
     this.catalogMode = 'auto';
+    this.catalogBooks = [];
     this.loadSequence = 0;
     /** @type {Array<object>} Entradas atualmente exibidas, na ordem da tela. */
     this.entries = [];
@@ -128,6 +129,7 @@ export class SaciFilePane extends PajeElement {
     if (remote) {
       this.entries = [];
       this.ancestors = [];
+      this.catalogBooks = [];
       this.emitSelection();
       await this.loadBookCatalog(catalog, sequence);
       return;
@@ -211,6 +213,14 @@ export class SaciFilePane extends PajeElement {
         await gutenbergBooks(query, this.catalogPage, downloaded, this.catalogMode, signal);
       if (sequence !== this.loadSequence) return;
       this.catalogPage = page;
+      this.catalogBooks = books.map(book => ({
+        type: 'file',
+        name: 'livro.epub',
+        displayName: book.title,
+        path: book.path || `${GUTENBERG_PATH}/${book.id}`,
+        book: { author: book.author, source: 'Projeto Gutenberg', subject: book.subject },
+        catalogBook: book
+      }));
       const status = {
         starter: 'Seleção inicial',
         local: 'Resultados no acervo local',
@@ -228,9 +238,10 @@ export class SaciFilePane extends PajeElement {
             const details = [book.subject, languages[book.language] || book.language].filter(Boolean).join(' · ');
             return `
               <article class="saci-book-card">
-                <div class="saci-book-cover" data-cover-index="${index}">
+                <button type="button" class="saci-book-cover" data-cover-index="${index}"
+                        aria-label="Ver detalhes de ${escapeHtml(book.title)}" aria-pressed="false">
                   <paje-symbol name="document" size="32" aria-hidden="true"></paje-symbol>
-                </div>
+                </button>
                 <strong>${escapeHtml(book.title)}</strong>
                 ${book.author ? `<span>${escapeHtml(book.author)}</span>` : ''}
                 ${details ? `<span>${escapeHtml(details)}</span>` : ''}
@@ -251,6 +262,13 @@ export class SaciFilePane extends PajeElement {
         </button>
       `;
       this.stopBookCovers = this.observeBookCovers(results, books, signal);
+      results.querySelectorAll('[data-cover-index]').forEach(button => {
+        button.onclick = () => {
+          this.focusPane();
+          this.selectByPath(this.catalogBooks[Number(button.dataset.coverIndex)].path);
+        };
+      });
+      this.emitSelection();
       results.querySelectorAll('[data-book-index]').forEach(button => {
         button.onclick = () => this.bookAction(books[Number(button.dataset.bookIndex)], button);
       });
@@ -324,7 +342,14 @@ export class SaciFilePane extends PajeElement {
     button.textContent = 'Baixando…';
     try {
       const { path } = await downloadGutenbergBook(book);
+      const catalogEntry = this.catalogBooks.find(entry => entry.catalogBook === book);
+      const selected = catalogEntry && this.selection.delete(catalogEntry.path);
       book.path = path;
+      if (catalogEntry) {
+        catalogEntry.path = path;
+        if (selected) this.selection.add(path);
+        this.emitSelection();
+      }
       button.textContent = 'Abrir livro';
       if (button.isConnected) {
         const target = button.parentElement.querySelector('.saci-book-cover');
@@ -379,15 +404,24 @@ export class SaciFilePane extends PajeElement {
       return query.length < 2 ? rows : rows.filter(row => row.name.toLocaleLowerCase().includes(query));
     }
 
-    if (this.searchQuery.length >= 2) {
-      return workspaceFS.search(this.searchQuery, this.currentPath, saciState.listOptions());
+    const path = this.currentPath;
+    const options = saciState.listOptions({
+      showHidden: this.isTrash ? true : saciState.get('showHidden')
+    });
+    const query = this.searchQuery;
+    const books = !options.showHidden && ['Books', 'Books/Gutenberg'].includes(path);
+    if (query.length >= 2 && (!books || query.toLowerCase().startsWith('tag:'))) {
+      return workspaceFS.search(query, path, options);
     }
 
-    const path=this.currentPath;
-    const rows=await workspaceFS.list(path, saciState.listOptions({
-      showHidden: this.isTrash ? true : saciState.get('showHidden')
-    }));
-    return libraryRows(workspaceFS,path,rows,saciState.get("showHidden"));
+    const rows = await workspaceFS.list(path, options);
+    const entries = await libraryRows(workspaceFS, path, rows, options.showHidden);
+    if (!books) return entries;
+
+    const matches = query.length >= 2 ? entries.filter(entry =>
+      [entry.displayName || entry.name, entry.bundle?.book?.author].some(text =>
+        text?.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) : entries;
+    return sortEntries(matches, options.sortBy, options.sortOrder);
   }
 
   renderHeader() {
@@ -690,18 +724,39 @@ export class SaciFilePane extends PajeElement {
   }
 
   emitSelection() {
+    if (this.searchProvider === 'gutenberg') {
+      globalEventBus.emit('saci:selection-changed', {
+        paneId: this.paneId,
+        path: this.currentPath,
+        total: this.catalogBooks.length,
+        entries: this.catalogBooks.filter(entry => this.selection.has(entry.path)),
+        gallery: this.catalogBooks
+      });
+      return;
+    }
     globalEventBus.emit('saci:selection-changed', {
       paneId: this.paneId,
       path: this.currentPath,
       total: this.entries.length,
       entries: this.selectedEntries(),
       // Todas as imagens da listagem alimentam o carrossel de capas.
-      gallery: this.entries.map(previewItem).filter(entry => entry.type === 'file' && (entry.model || isImageLike(entry) || ['mime-audio','mime-ebook'].includes(iconForEntry(entry)) || (entry.src && /\.pdf$/i.test(entry.name))))
+      gallery: this.entries.map(previewItem).filter(entry => entry.type === 'file' && (entry.model || entry.book || isImageLike(entry) || ['mime-audio','mime-ebook'].includes(iconForEntry(entry)) || (entry.src && /\.pdf$/i.test(entry.name))))
     });
   }
 
   /** Seleciona um item pelo caminho, trazendo-o para a área visível. */
   selectByPath(path) {
+    if (this.searchProvider === 'gutenberg') {
+      const index = this.catalogBooks.findIndex(entry => entry.path === path);
+      if (index === -1) return;
+      this.selection = new Set([path]);
+      this.querySelectorAll('[data-cover-index]').forEach(button => {
+        button.setAttribute('aria-pressed', String(Number(button.dataset.coverIndex) === index));
+      });
+      this.querySelector(`[data-cover-index="${index}"]`)?.scrollIntoView({ block: 'nearest' });
+      this.emitSelection();
+      return;
+    }
     const index = this.entries.findIndex(entry => entry.path === path || entry.bundle?.main.path === path);
     if (index === -1) return;
 
@@ -917,7 +972,7 @@ export class SaciFilePane extends PajeElement {
 
       // Nas colunas, um clique simples numa pasta já revela o nível seguinte;
       // com modificador, o clique volta a ser apenas seleção.
-      if (this.inColumnMode && item.dataset.type === 'dir' && !additive && !range) {
+      if (this.inColumnMode && item.dataset.type === 'dir' && !this.entries[Number(item.dataset.index)]?.bundle?.book && !additive && !range) {
         this.applySelection(Number(item.dataset.index));
         globalEventBus.emit('saci:pane-navigate', { paneId: this.paneId, path: item.dataset.path });
         return;

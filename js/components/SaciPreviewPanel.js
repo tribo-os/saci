@@ -1,5 +1,6 @@
 import {previewItem} from '../services/MediaPackages.js';
 import {artwork} from '../services/PreviewArt.js';
+import { GUTENBERG_PATH, gutenbergCover } from '../services/BookCatalog.js';
 
 import {documentPreview} from '../services/DocumentPreview.js';
 /**
@@ -15,6 +16,7 @@ import { PajeElement } from '../../../../paje-ui/js/core/PajeElement.js';
 import { globalEventBus } from '../../../../paje-ui/js/core/EventBus.js';
 import './SaciCoverFlow.js';
 import { workspaceFS } from '../services/WorkspaceFS.js';
+import { saciState } from '../services/SaciState.js';
 import { fileIconMarkup, iconForEntry, kindOf, accentOf, familyOf, isTextLike, isImageLike } from '../services/FileIcons.js';
 import { formatBytes, formatDateFull, pluralize, escapeHtml } from '../services/Formatters.js';
 import { detectProject } from '../services/ProjectTypes.js';
@@ -27,6 +29,7 @@ export class SaciPreviewPanel extends PajeElement {
     /** @type {Array<object>} Imagens disponíveis no painel, para o carrossel. */
     this.gallery = [];
     this.paneId = 'primary';
+    this.path = '';
     /** @type {import('./SaciCoverFlow.js').SaciCoverFlow|null} */
     this.cover = null;
   }
@@ -38,6 +41,14 @@ export class SaciPreviewPanel extends PajeElement {
 
   /* ----------------------------- composição ----------------------------- */
 
+  get activeEntry() {
+    if (this.entries.length === 1) return previewItem(this.entries[0]);
+    if (!this.entries.length && (this.path.split('/')[0] === 'Books' || this.path === GUTENBERG_PATH)) {
+      return this.gallery.find(entry => entry.book);
+    }
+    return null;
+  }
+
   renderContent() {
     const host = this.querySelector('#saci-preview');
     if (!host) return;
@@ -46,10 +57,9 @@ export class SaciPreviewPanel extends PajeElement {
     this.artRequest?.abort();
     const old=host.querySelector('audio,video');
     if(old){old.pause();old.removeAttribute('src');old.load()}
-
-    if (!this.entries.length) {
+    if (!saciState.get('previewOpen')) {
       this.cover = null;
-      host.innerHTML = this.emptyMarkup();
+      host.replaceChildren();
       return;
     }
 
@@ -59,7 +69,12 @@ export class SaciPreviewPanel extends PajeElement {
       return;
     }
 
-    const entry = previewItem(this.entries[0]);
+    const entry = this.activeEntry;
+    if (!entry) {
+      this.cover = null;
+      host.innerHTML = this.emptyMarkup();
+      return;
+    }
     const slides = this.slidesFor(entry);
 
     // Mesmo conjunto de capas: só desliza para a nova e atualiza os textos.
@@ -199,9 +214,9 @@ export class SaciPreviewPanel extends PajeElement {
   slidesFor(entry) {
     if(entry.type!=='file'||entry.path.startsWith('.Trash/'))return [];
     const audio=iconForEntry(entry)==='mime-audio';
-    const book=iconForEntry(entry)==='mime-ebook';
+    const book=Boolean(entry.book);
     if(!entry.model&&!audio&&!book&&!isImageLike(entry))return [];
-    const rows=this.gallery.filter(x=>entry.model?x.model:audio?iconForEntry(x)==='mime-audio':book?iconForEntry(x)==='mime-ebook':isImageLike(x));
+    const rows=this.gallery.filter(x=>entry.model?x.model:audio?iconForEntry(x)==='mime-audio':book?x.book:isImageLike(x));
     return (rows.some(x=>x.path===entry.path)?rows:[entry]).map(x=>({...x,content:'',src:audio?'':x.src}));
   }
 
@@ -212,7 +227,7 @@ export class SaciPreviewPanel extends PajeElement {
     for(const figure of this.cover.querySelectorAll('.saci-cover-slide')){
       if(!slides[Number(figure.dataset.slide)].src){
         const symbol=document.createElement('paje-symbol');
-        symbol.setAttribute('name',iconForEntry(entry)==='mime-audio'?'music':'image');
+        symbol.setAttribute('name',entry.book?'document':iconForEntry(entry)==='mime-audio'?'music':'image');
         symbol.setAttribute('size','64');
         figure.firstElementChild.append(symbol);
       }
@@ -229,7 +244,9 @@ export class SaciPreviewPanel extends PajeElement {
       const row=cover.slides[i];
       if(!row||row.src||row.model&&!offset)continue;
       try{
-        const src=await artwork(row,audio,signal);
+        const src = row.catalogBook
+          ? await gutenbergCover(row.catalogBook, signal)
+          : await artwork(row, audio, signal);
         if(signal.aborted||!cover.isConnected)return;
         if(!src)continue;
         row.src=src;
@@ -286,6 +303,24 @@ export class SaciPreviewPanel extends PajeElement {
   }
 
   bodyMarkup(entry) {
+    if (entry.book) {
+      const localPath = entry.catalogBook ? entry.catalogBook.path : entry.path;
+      return `
+        <dl class="saci-meta">
+          ${this.metaRow('Formato', 'EPUB')}
+          ${entry.book.author ? this.metaRow('Autor', escapeHtml(entry.book.author)) : ''}
+          ${entry.book.source ? this.metaRow('Origem', escapeHtml(entry.book.source)) : ''}
+          ${entry.book.subject ? this.metaRow('Assunto', escapeHtml(entry.book.subject)) : ''}
+          ${entry.size ? this.metaRow('Tamanho', formatBytes(entry.size)) : ''}
+        </dl>
+        ${localPath ? `<div class="saci-meta-path">
+          <span class="paje-text-muted">Caminho</span><code>${escapeHtml('~/' + localPath)}</code>
+        </div>
+        <button type="button" class="saci-action" data-action="open-book">
+          <paje-symbol name="external" size="16"></paje-symbol><span>Abrir livro</span>
+        </button>` : ''}
+      `;
+    }
     return `
       ${this.projectMarkup(entry)}
 
@@ -431,7 +466,14 @@ export class SaciPreviewPanel extends PajeElement {
     // Delegação: o conteúdo é redesenhado a cada seleção, os ouvintes não.
     this.listen(this, 'click', (event) => {
       const button = event.target.closest('[data-action]');
-      if (!button || !this.entries.length) return;
+      if (!button) return;
+      if (button.dataset.action === 'open-book') {
+        const book = this.activeEntry;
+        const path = book?.catalogBook ? book.catalogBook.path : book?.path;
+        if (path) globalEventBus.emit('saci:open-file', { path });
+        return;
+      }
+      if (!this.entries.length) return;
 
       const paths = this.entries.map(entry => entry.path);
       const first = this.entries[0];
@@ -450,7 +492,9 @@ export class SaciPreviewPanel extends PajeElement {
       }
     });
 
-    globalEventBus.on('saci:selection-changed', ({ entries, gallery, paneId }) => {
+    saciState.subscribe('previewOpen', () => this.renderContent());
+    globalEventBus.on('saci:selection-changed', ({ entries, gallery, paneId, path }) => {
+      this.path = path || '';
       this.entries = entries || [];
       this.gallery = gallery || [];
       this.paneId = paneId || 'primary';

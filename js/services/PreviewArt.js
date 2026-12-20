@@ -1,4 +1,5 @@
 import {workspaceFS} from './WorkspaceFS.js';
+import {gutenbergCover} from './BookCatalog.js';
 import {workspaceMedia} from '/paje-ui/js/core/WorkspaceMedia.js';
 
 // ID3v2.3/2.4 APIC. Never fetch the full track for the preview.
@@ -35,7 +36,10 @@ export async function artwork(entry,audio,signal){
   const key=JSON.stringify([entry.path,entry.mtime,entry.size]);
   if(cache.has(key))return cache.get(key);
   let src=entry.src;
-  if(!entry.path.startsWith('@')){
+  const gutenberg = /^Books\/Gutenberg\/(\d+)\/livro\.epub$/i.exec(entry.path);
+  if (gutenberg) {
+    src = await gutenbergCover({ id: Number(gutenberg[1]), path: entry.path }, signal) || src;
+  } else if(!entry.path.startsWith('@')){
     const url=new URL('/api/apps/service-workspace.files/miniatura',location.href);
     if(url.protocol==='http:')url.port=location.port==='8766'?'8765':'8000';
     url.searchParams.set('path',entry.path);

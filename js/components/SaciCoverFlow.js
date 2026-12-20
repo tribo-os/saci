@@ -81,7 +81,7 @@ export class SaciCoverFlow extends PajeElement {
     if (!stage) return;
 
     stage.innerHTML = this.slides.map((slide, i) => `
-      <figure class="saci-cover-slide" data-slide="${i}" title="${escapeHtml(slide.name)}">
+      <figure class="saci-cover-slide" data-slide="${i}" title="${escapeHtml(slide.displayName || slide.name)}">
         ${this.slideMarkup(slide)}
         <figcaption class="saci-cover-sheen"></figcaption>
       </figure>
@@ -91,7 +91,7 @@ export class SaciCoverFlow extends PajeElement {
       dots.innerHTML = this.slides.length > 1
         ? this.slides.map((slide, i) => `
             <button type="button" class="saci-cover-dot" data-dot="${i}"
-                    title="${escapeHtml(slide.name)}" aria-label="${escapeHtml(slide.name)}"></button>
+                    title="${escapeHtml(slide.displayName || slide.name)}" aria-label="${escapeHtml(slide.displayName || slide.name)}"></button>
           `).join('')
         : '';
     }
@@ -101,7 +101,7 @@ export class SaciCoverFlow extends PajeElement {
 
   slideMarkup(slide) {
     if (slide.src) {
-      return `<img src="${escapeHtml(slide.src)}" alt="${escapeHtml(slide.name)}" loading="lazy" decoding="async" />`;
+      return `<img src="${escapeHtml(slide.src)}" alt="${escapeHtml(slide.displayName || slide.name)}" loading="lazy" decoding="async" />`;
     }
     if (slide.content && slide.content.trim().startsWith('<svg')) {
       return `<div class="saci-cover-vector">${slide.content}</div>`;
@@ -200,9 +200,8 @@ export class SaciCoverFlow extends PajeElement {
       if (!slide) return;
 
       const position = Number(slide.dataset.slide);
-      // A capa ativa abre; as vizinhas apenas se aproximam.
       if (position === this.index) {
-        if (this.current) globalEventBus.emit('saci:open-file', this.current);
+        if (this.current && !this.current.book) globalEventBus.emit('saci:open-file', this.current);
       } else {
         this.go(position);
       }
@@ -215,7 +214,7 @@ export class SaciCoverFlow extends PajeElement {
       } else if (event.key === 'ArrowRight') {
         event.preventDefault();
         this.go(this.index + 1);
-      } else if (event.key === 'Enter' && this.current) {
+      } else if (event.key === 'Enter' && this.current && !this.current.book) {
         event.preventDefault();
         globalEventBus.emit('saci:open-file', this.current);
       }

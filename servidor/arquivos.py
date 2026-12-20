@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from fastapi import APIRouter, HTTPException
 
 router = APIRouter()
-from servidor import epub, gutenberg, remotos
+from servidor import gutenberg, remotos
 router.include_router(remotos.router)
 ACCOUNT = pwd.getpwuid(os.geteuid())
 WORKSPACE = str(Path(ACCOUNT.pw_dir).parent/'Workspace' if Path(ACCOUNT.pw_dir).name == 'system' else Path(ACCOUNT.pw_dir)/'pajeWorkspace')
@@ -840,22 +840,3 @@ def git_history(path: str):
         raise HTTPException(403, 'Selecione uma pasta de projeto.')
     return history(directory, names)
 
-
-@router.get('/livros/epub')
-def read_epub(path: str, section: int = 0):
-    from zipfile import BadZipFile, ZipFile
-    from xml.etree.ElementTree import ParseError
-    names = normal_path(path)
-    if len(names) < 2 or names[0] != 'Books' or not names[-1].lower().endswith('.epub') or any(n.startswith('.') for n in names):
-        raise HTTPException(400, 'Selecione um EPUB de Livros locais.')
-    with directory(names[:-1]) as folder:
-        try:
-            with gutenberg.read_regular(folder, names[-1]) as stream:
-                if os.fstat(stream.fileno()).st_size > 64 * 1024 * 1024:
-                    raise HTTPException(413, 'Este EPUB excede o limite da prévia do Saci.')
-                with ZipFile(stream) as archive:
-                    return epub.chapter(archive, section)
-        except IndexError as error:
-            raise HTTPException(404, 'Seção indisponível.') from error
-        except (BadZipFile, KeyError, ParseError, RuntimeError, NotImplementedError, ValueError) as error:
-            raise HTTPException(422, str(error) if isinstance(error, ValueError) else 'Não foi possível ler este EPUB.') from error

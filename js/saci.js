@@ -47,7 +47,6 @@ import './components/SaciTerminal.js';
 import './components/SaciContextMenu.js';
 import { remoteLabel } from './components/SaciRemote.js';
 import { SaciDialog } from './components/SaciDialog.js';
-import { openBookReader } from './components/SaciBookReader.js';
 import {bindAssociations,fileRequest} from './services/Associations.js';
 import './components/SaciShortcuts.js';
 
@@ -240,13 +239,6 @@ export class SaciApp {
     const openFile = async entry => {
       try {
         document.querySelector('saci-preview-panel :is(audio,video)')?.pause();
-        if (/^Books\/.+\.epub$/i.test(entry.path)) {
-          const handlers = await fileRequest().catch(() => null);
-          if (!handlers?.types?.['application/epub+zip']?.handler) {
-            openBookReader(entry);
-            return;
-          }
-        }
         await fileRequest(entry.path);
       } catch(error) {
         PajeToast.show({type:'error', title:'Abrir arquivo', message:error.message});

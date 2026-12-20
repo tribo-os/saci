@@ -678,7 +678,7 @@ export function sortEntries(entries, sortBy = 'name', sortOrder = 'asc') {
         return collator.compare(extensionKey(a.name), extensionKey(b.name)) * direction
           || collator.compare(a.name, b.name);
       default:
-        return collator.compare(a.name, b.name) * direction;
+        return collator.compare(a.displayName || a.name, b.displayName || b.name) * direction;
     }
   });
 }

@@ -37,13 +37,16 @@ async function inspect(fs, folder, library, rows) {
   }
   const subtitles = rows.find(x=>x.type==='dir' && x.name==='legendas');
   const description = [label,title(meta.artist || meta.author),tracks && tracks.length+(tracks.length===1?' faixa':' faixas')].filter(Boolean).join(' · ');
+  const book = library === 'Books' ? { author: title(meta.author), source: title(meta.source) } : undefined;
   return {...folder,displayName:title(meta.title)||folder.name,description,coverFile:cover,
-    bundle:{main,tracks,subtitles,model:library==='Models3D'}};
+    bundle:{main,tracks,subtitles,book,model:library==='Models3D'}};
 }
 
 export function previewItem(item) {
-  if (!item.bundle) return item;
-  return {...item.bundle.main,displayName:item.displayName,coverFile:item.coverFile,
+  if (!item.bundle) {
+    return item.type === 'file' && /\.epub$/i.test(item.name) ? {...item,book:{}} : item;
+  }
+  return {...item.bundle.main,displayName:item.displayName,coverFile:item.coverFile,book:item.bundle.book,
     model:item.bundle.model,subtitles:item.bundle.subtitles,packagePath:item.path,tags:item.tags,tagStyles:item.tagStyles};
 }
 
@@ -61,10 +64,17 @@ export async function libraryRows(fs,path,rows,raw) {
     for (const [index,folder] of pending) {
       if (folder.type !== 'dir') continue;
       try {
-        result[index] = await inspect(fs,folder,library,await fs.list(folder.path)) || folder;
+        const children = await fs.list(folder.path);
+        if (path === 'Books' && folder.path === 'Books/Gutenberg') {
+          const items = await libraryRows(fs, folder.path, children, false);
+          const books = items.filter(item => item.bundle?.book);
+          result[index] = books.length === items.length ? books : [...books, folder];
+        } else {
+          result[index] = await inspect(fs,folder,library,children) || folder;
+        }
       } catch { /* Unreadable or malformed packages remain ordinary folders. */ }
     }
   }
   await Promise.all(Array.from({length:4},worker));
-  return result;
+  return result.flat();
 }

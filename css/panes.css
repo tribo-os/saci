@@ -739,6 +739,11 @@ saci-file-pane {
   background: var(--saci-chrome);
 }
 
+.saci-book-cover[aria-pressed="true"] {
+  outline: 2px solid var(--paje-color-primary);
+  outline-offset: 2px;
+}
+
 .saci-book-cover img {
   display: block;
   width: 100%;
@@ -798,66 +803,3 @@ saci-file-pane {
   font-size: var(--saci-ui-size-sm);
 }
 
-
-.saci-book-reader {
-  width: min(760px, 94vw);
-  max-height: 92vh;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--paje-color-border);
-  border-radius: var(--paje-radius-lg);
-  background: var(--saci-sunken);
-  color: var(--paje-color-text);
-}
-
-.saci-book-reader[open] {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-}
-
-.saci-book-reader::backdrop {
-  background: rgba(0, 0, 0, 0.65);
-}
-
-.saci-book-reader header,
-.saci-book-reader footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--paje-space-3);
-  padding: var(--paje-space-3) var(--paje-space-4);
-  background: var(--saci-chrome);
-}
-
-.saci-book-reader h2 {
-  margin: 0;
-  font-size: 1rem;
-}
-
-.saci-book-reader header button {
-  flex: none;
-}
-
-.saci-book-reader article {
-  height: min(65vh, 680px);
-  overflow: auto;
-  padding: clamp(16px, 5vw, 48px);
-  font: 1.08rem/1.65 var(--paje-font-serif, Georgia, serif);
-  overflow-wrap: anywhere;
-  scrollbar-gutter: stable;
-}
-
-.saci-book-reader article p,
-.saci-book-reader article h3,
-.saci-book-reader article blockquote,
-.saci-book-reader article pre {
-  margin: 0 0 1em;
-  white-space: pre-wrap;
-}
-
-.saci-book-reader article img {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  margin-inline: auto;
-}

@@ -2,6 +2,7 @@
 
 from base64 import b64encode
 from functools import lru_cache
+import fcntl
 from io import BytesIO
 import json
 import os
@@ -151,7 +152,7 @@ def has_epub(fd):
         return False
 
 
-def local_cover(fd):
+def extract_cover(fd):
     from servidor.miniaturas import render
     try:
         with read_regular(fd, 'capa.jpg') as stream:
@@ -169,6 +170,34 @@ def local_cover(fd):
     except (OSError, ValueError, BadZipFile, ImportError, RuntimeError, NotImplementedError):
         pass
     return b''
+
+
+def complete_book(fd, book_id):
+    from servidor.pacotes import atomic
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        cover = extract_cover(fd)
+        try:
+            with read_regular(fd, 'livro.json') as stream:
+                meta = json.loads(stream.read(8192))
+        except (OSError, ValueError):
+            return cover
+        if isinstance(meta, dict) and meta.get('file') == 'livro.epub':
+            changes = {
+                'source': 'Projeto Gutenberg',
+                'gutenbergId': book_id,
+                'mime': 'application/epub+zip',
+                'size': os.stat('livro.epub', dir_fd=fd, follow_symlinks=False).st_size,
+            }
+            if cover:
+                changes['cover'] = 'capa.jpg'
+            changed = {key: value for key, value in changes.items() if key not in meta}
+            if changed:
+                meta.update(changed)
+                atomic(fd, 'livro.json', json.dumps(meta, ensure_ascii=False, indent=2).encode())
+        return cover
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 @lru_cache(maxsize=96)
@@ -265,7 +294,7 @@ def router_for(directory):
         try:
             with book_folder(book_id) as fd:
                 if has_epub(fd):
-                    data = local_cover(fd)
+                    data = complete_book(fd, book_id)
                     return {'jpeg': b64encode(data).decode()}
         except HTTPException as error:
             if error.status_code not in (403, 404, 409):
@@ -293,7 +322,7 @@ def router_for(directory):
 
         with book_folder(book.id) as fd:
             if has_epub(fd):
-                local_cover(fd)
+                complete_book(fd, book.id)
                 return dict(path=book_path(book.id))
         data = fetch_epub(book.id)
         metadata = dict(title=book.title, author=book.author, file='livro.epub')
@@ -302,7 +331,7 @@ def router_for(directory):
             write_once(fd, 'livro.epub', data)
             if not has_epub(fd):
                 raise HTTPException(409, 'Já existe um item com esse nome na biblioteca.')
-            local_cover(fd)
+            complete_book(fd, book.id)
         return dict(path=book_path(book.id))
 
     return router
