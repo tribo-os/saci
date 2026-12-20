@@ -397,3 +397,14 @@ saci-context-menu.is-open {
 .saci-protocol-layer::backdrop {
   background: transparent;
 }
+
+.saci-ssh-trust {
+  align-items: start;
+  flex-direction: column;
+}
+
+.saci-ssh-trust ul {
+  margin: 0;
+  padding-inline-start: var(--paje-space-4);
+  overflow-wrap: anywhere;
+}

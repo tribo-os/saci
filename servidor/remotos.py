@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, SecretStr
+from servidor import ssh_trust
 
 router=APIRouter(prefix='/remotos')
 ACCOUNT=pwd.getpwuid(os.geteuid())
@@ -46,6 +47,7 @@ class Connection(BaseModel):
     secret_key: SecretStr=SecretStr('')
     session_token: SecretStr=SecretStr('')
     known_hosts: str=Field(default='',max_length=8192)
+    ssh_trust_token: str=Field(default='',max_length=80)
     ca_pem:str=Field(default='',max_length=32768)
     domain: str=Field(default='WORKGROUP',max_length=80)
     configured: str=Field(default='',max_length=80)
@@ -110,6 +112,10 @@ def run(args,env=None,binary=False,stdin=None):
     except (OSError,subprocess.SubprocessError):fail('Não foi possível conectar ao armazenamento remoto.',502)
     if result.returncode:
         # Never copy credentials or remote-provided diagnostics back to the UI.
+        if env and env.get('RCLONE_CONFIG_PAJE_TYPE')=='sftp':
+            diagnostic=result.stderr.lower()
+            if any(message in diagnostic for message in (b'knownhosts: key mismatch', b'knownhosts: key is unknown')):
+                fail('A chave SSH apresentada não corresponde à confiança salva. Confira a identidade do servidor.',409)
         fail('Conexão recusada, credencial inválida ou armazenamento indisponível.',502)
     if len(result.stdout)>5*1024*1024:fail('Resposta remota excede o limite.',413)
     return result.stdout if binary else result.stdout.decode('utf-8','replace')
@@ -120,24 +126,21 @@ def obscure(text):
 def configured_file():
     return next((str(p) for p in ROOT_CONFIGS if p.is_file() and not p.is_symlink()),None)
 
-def known_hosts_file(text):
-    if text:
-        if any('\x00' in line or len(line)>8192 for line in text.splitlines()):fail('Chave de host inválida.')
-        CONFIG.mkdir(parents=True,mode=0o700,exist_ok=True)
-        # Host keys are public, but the file is user-private to preserve trust.
-        import hashlib
-        file=CONFIG/('known-'+hashlib.sha256(text.encode()).hexdigest()[:24])
-        if not file.exists():
-            with file.open('x') as out:out.write(text.strip()+'\n')
-        file.chmod(0o600)
-        return str(file)
-    file=HOME/'.ssh'/'known_hosts'
-    if not file.is_file():fail('Informe a chave pública do servidor ou configure known_hosts no OpenSSH.')
-    return str(file)
+def session_sftp_password(key, host, port, username):
+    if not key:
+        return ''
+    with LOCK:
+        saved=settings().get(key,{})
+        session=SESSION.get(key,{})
+        if (saved.get('provider')!='sftp' or saved.get('host','').strip().lower()!=host
+                or (saved.get('port') or 22)!=port or saved.get('username')!=username):
+            return ''
+        return session.get('env',{}).get('RCLONE_CONFIG_PAJE_PASS','')
 
-def compile_connection(c):
+def compile_connection(c,key=None):
     provider=c.provider
-    meta=c.model_dump(exclude={'password','access_key','secret_key','session_token','known_hosts','ca_pem'})
+    meta=c.model_dump(exclude={'password','access_key','secret_key','session_token','known_hosts',
+                               'ssh_trust_token','ca_pem'})
     meta['name']=c.name.strip()
     meta['libraries']=list(dict.fromkeys(c.libraries)) if provider=='s3' else []
     if not meta['name']:fail('Nome inválido.')
@@ -155,14 +158,19 @@ def compile_connection(c):
         if c.session_token.get_secret_value():opts['session_token']=c.session_token.get_secret_value()
         base=c.bucket+('/'+base if base else '')
     elif provider in ('sftp','smb','ftps'):
-        host=safe_host(c.host)
         if not c.username:fail('Informe o usuário.')
-        opts={'type':'ftp' if provider=='ftps' else provider,'host':host,'user':c.username,'pass':obscure(password)}
-        if c.port:opts['port']=str(c.port)
+        host,port=ssh_trust.endpoint(c.host,c.port) if provider=='sftp' else (safe_host(c.host),c.port)
+        opts={'type':'ftp' if provider=='ftps' else provider,'host':host,'user':c.username}
+        if port:opts['port']=str(port)
         if provider=='sftp':
-            opts['known_hosts_file']=known_hosts_file(c.known_hosts)
+            meta.update(host=host,port=port)
+            opts['known_hosts_file']=ssh_trust.known_hosts_file(CONFIG,HOME,host,port,c.known_hosts,c.ssh_trust_token)
             opts['disable_hashcheck']='true'
-            if not password:
+        opts['pass']=obscure(password) if password else (
+            session_sftp_password(key,host,port,c.username) if provider=='sftp' else ''
+        )
+        if provider=='sftp':
+            if not opts['pass']:
                 # Use existing standard key; never ask rclone to prompt on stdin.
                 key=next((p for p in (HOME/'.ssh'/'id_ed25519',HOME/'.ssh'/'id_rsa') if p.is_file()),None)
                 if key is None:fail('Informe a senha ou configure uma chave SSH local.')
@@ -240,7 +248,7 @@ def connect(c:Connection):
 @router.post('/{key}/connect')
 def reconnect(key:str,c:Connection):
     if not IDENT.fullmatch(key):fail('Conexão inválida.')
-    meta,session=compile_connection(c)
+    meta,session=compile_connection(c,key)
     list_remote(session)
     with LOCK:
         data=settings()
