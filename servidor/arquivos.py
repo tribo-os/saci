@@ -19,8 +19,10 @@ from pydantic import BaseModel, Field
 from fastapi import APIRouter, HTTPException
 
 router = APIRouter()
-from servidor import gutenberg, remotos
+from servidor import associacoes, gutenberg, leitor, remotos
 router.include_router(remotos.router)
+router.include_router(associacoes.router)
+router.include_router(leitor.router)
 ACCOUNT = pwd.getpwuid(os.geteuid())
 HOME = Path(ACCOUNT.pw_dir)
 CANONICAL_WORKSPACE = (HOME.parent if HOME.name == 'system' else HOME) / 'Workspace'
